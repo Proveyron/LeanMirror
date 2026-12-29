@@ -1,167 +1,128 @@
-# LeanMirror 3.0.4 — one universal APK for TV and phone
+# LeanMirror 3.0.4 — um APK universal para TV e celular
 
-**LeanMirror mirrors your Android phone's screen and audio to an Android TV box over your local
-Wi-Fi — low-latency 1080p60, no Miracast, no dongle and no internet connection required for
-streaming.** One APK runs on both ends: on the TV box it keeps an always-on receiver in the
-background, and on the phone it captures the screen and audio and lets the TV remote, air mouse or
-keyboard control the phone.
+**LeanMirror espelha a tela e o áudio do seu celular Android para uma TV box Android através de seu Wi-Fi local - 1080p60 de baixa latência, sem Miracast, sem dongle e sem necessidade de conexão com a Internet para streaming.** Um APK é executado em ambas as extremidades: na caixa da TV ele mantém um receptor sempre ligado em segundo plano, e no celular ele captura a tela e o áudio e permite que o controle remoto da TV, o mouse aéreo ou o teclado controlem o celular.
 
-Everything works with a normal install: **no ADB, no root, no developer options, no shell helper
-or special grants.** The app only uses standard Android runtime prompts (screen capture consent,
-microphone/audio capture, notifications) and, optionally, the normal Accessibility toggle for
-remote control.
+Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de desenvolvedor, sem helper de shell ou concessões especiais.** O app usa apenas prompts de runtime padrão do Android (consentimento de captura de tela, captura de microfone/áudio, notificações) e, opcionalmente, a alternância normal de acessibilidade para controle remoto.
 
-## Download & quick start
+## Download e início rápido
 
-**Requirements:** Android 9 (API 28) or newer on the TV box and on the phone, both on the same
-Wi-Fi/LAN. Tested on an H96 Max X3 TV box (Android 9) and Android phones (POCO / Galaxy S24
-Ultra).
+**Requisitos:** Android 9 (API 28) ou mais recente na TV box e no celular, ambos no mesmo Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Download **`LeanMirror-3.0.4-universal.apk`** from the
-   [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) or the
-   [Android Hub](https://proveyron.vercel.app/) (also in `dist\`).
-2. Install the **same APK on the TV box** (allow "install unknown apps" for your file manager or
-   browser if asked) and open LeanMirror once. The receiver service then stays running in the
-   background and also starts on boot and after updates.
-3. Install the APK on the **phone** and connect both devices to the same Wi-Fi.
-4. Open **LeanMirror** on the phone → **Transmitir** tab → pick the TV (or type its IP) → tap
-   **Iniciar espelhamento** and accept Android's screen-capture + audio prompt.
-5. The TV opens the **Receber** screen automatically. Rotate the phone freely: portrait is always
-   shown whole, landscape fills the TV (Fill 16:9) or fits with bars.
+1. Baixe **`LeanMirror-3.0.4-universal.apk`** do
+[latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou [Android Hub](https://proveyron.vercel.app/) (também em `dist\` ).
+2. Instale o **mesmo APK na caixa da TV** (permita "instalar apps desconhecidos" para o seu gerenciador de arquivos ou
+navegador, se solicitado) e abra o LeanMirror uma vez. O serviço receptor permanece em execução em segundo plano e também inicia na inicialização e após as atualizações.
+3. Instale o APK no **celular** e conecte os dois dispositivos ao mesmo Wi-Fi.
+4. Abra **LeanMirror**no celular → guia**Transmitir**→ escolha a TV (ou digite seu IP) → toque**Iniciar espelhamento** e aceitar captura de tela + prompt de áudio do Android.
+5. A TV abre a tela do **Receber** automaticamente. Gire o celular livremente: o retrato está sempre
+mostrado inteiro, a paisagem preenche a TV (preenchimento 16:9) ou se ajusta às barras.
 
-### Optional: TV remote / air mouse / keyboard control
+### Opcional: controle remoto de TV / mouse aéreo / controle de teclado
 
-Remote control uses Android's standard Accessibility service. On the phone:
+O controle remoto usa o serviço de acessibilidade padrão do Android. Ao celular:
 
-1. Open LeanMirror → **Transmitir** → **Controle pela TV (opcional)** → **Abrir Acessibilidade**.
-2. Enable **LeanMirror** in Android Settings → Accessibility.
+1. Abra o LeanMirror → **Transmitir**→**Controle pela TV (opcional)**→**Abrir Acessibilidade**.
+2. Ative **LeanMirror** em Configurações do Android → Acessibilidade.
 
-That's all — no ADB. Mirroring and audio work even if you skip this; only remote control needs it.
-While casting: D-pad or pointer moves the cursor, OK/left click taps or confirms, hold OK/left
-click while moving drags, Back/Home/volume/media keys work, and printable keys type into the
-focused field.
+Isso é tudo – sem ADB. O espelhamento e o áudio funcionam mesmo se você pular isso; apenas o controle remoto precisa disso. Durante a transmissão: D-pad ou ponteiro move o cursor, OK/clique esquerdo toca ou confirma, segure OK/clique esquerdo enquanto move e arrasta, as teclas Voltar/Home/volume/mídia funcionam e as teclas imprimíveis digitam no campo em foco.
 
-### Audio on the TV (phone silent)
+### Áudio na TV (celular silencioso)
 
-Audio is captured with Android's standard `MediaProjection` **AudioPlaybackCapture** (the system
-prompts for screen capture + audio; no helper daemon). While casting, the app mutes the phone's
-media stream with `ADJUST_MUTE` — only the mute flag, never a volume write. The phone's volume
-steps stay exactly where the user left them, both capture paths are pre-volume so TV loudness stays
-full, and a volume-change listener re-mutes if the phone is unmuted mid-cast. On stop/disconnect
-the original mute state is restored; stale mutes from killed sessions are cleared on next app
-open, service start, boot or update.
+O áudio é capturado com o padrão `MediaProjection ` **AudioPlaybackCapture** do Android (o sistema solicita captura de tela + áudio; sem daemon auxiliar). Durante a transmissão, o app silencia o fluxo de mídia do celular com ` ADJUST_MUTE` – apenas o sinalizador de mudo, nunca uma gravação de volume. As etapas de volume do celular permanecem exatamente onde o usuário as deixou, ambos os caminhos de captura são pré-volume para que o volume da TV permaneça total e um ouvinte de mudança de volume silencia novamente se o celular estiver com o som ativado no meio da transmissão. Ao parar/desconectar, o estado mudo original é restaurado; mudos obsoletos de sessões encerradas são eliminados na próxima abertura do app, início do serviço, inicialização ou atualização.
 
-## What's in the app
+## O que há no app
 
-- **Receber / Receive tab** (TV): shows the mirrored stream, decoded through GLES (GPU
-  crop/fit/stretch because the Amlogic video plane ignores SurfaceView crop) with 48 kHz stereo
-  PCM audio. While idle it is a minimal waiting screen.
-- **Transmitir / Cast tab**: all options live here. On the phone: status banner, TV picker +
-  refresh + manual IP, remote-control accessibility card, cast mode (whole phone or one app),
-  bitrate slider (8 / 12 / 16 / 20 / 24 / 30 / 40 / 50 Mbps), Game mode switch (OFF = Movie mode,
-  the default), screen scaling (Preencher / Ajustar / Esticar), Start button and Check for
-  updates. On the TV: receiver screen scaling selector, Check for updates and how receiving works.
+- **Aba Receptor/Receber** (TV): mostra o stream espelhado, decodificado através do GLES (GPU
+cortar/ajustar/alongar porque o plano de vídeo Amlogic ignora o corte SurfaceView) com áudio PCM estéreo de 48 kHz. Enquanto ocioso, é uma tela de espera mínima.
+- **Guia Transmitir / Transmitir**: todas as opções estão aqui. No celular: banner de status, seletor de TV +
+atualização + IP manual, placa de acessibilidade com controle remoto, modo de transmissão (celular inteiro ou um app), controle deslizante de taxa de bits (8/12/16/20/24/30/40/50 Mbps), chave de modo de jogo (OFF = modo Filme, o padrão), dimensionamento de tela (Preencher / Ajustar / Esticar), botão Iniciar e Verificar atualizações. Na TV: seletor de escala de tela do receptor, verifique se há atualizações e como funciona a recepção.
 
-The TV receiver engine runs permanently in a foreground service (`ReceiverService`, started at
-boot, after app updates and whenever the app is opened), so the TV app does not need to be open.
-When a phone connects, the service starts receiving headless and brings the mirror Activity to
-the front automatically. On the TV the tabs are floating chips at the top center (UP focuses
-them, LEFT/RIGHT selects, OK opens, DOWN/BACK returns); they hide while casting.
+O mecanismo do receptor de TV funciona permanentemente em um serviço em primeiro plano ( `ReceiverService`, iniciado na inicialização, após atualizações do app e sempre que o app é aberto), portanto o app de TV não precisa estar aberto. Quando um celular se conecta, o serviço começa a receber sem cabeça e traz a atividade do espelho para a frente automaticamente. Na TV, as guias são chips flutuantes na parte superior central (UP foca-as, LEFT/RIGHT seleciona, OK abre, DOWN/BACK retorna); eles se escondem durante o lançamento.
 
-- Low-latency **1080p60** H.264 mirroring over Wi-Fi, VBR bitrate 8–50 Mbps.
-- **Movie mode** (default, audio-clock A/V sync) and **Game mode** (lowest glass-to-glass latency).
-- **Rotation**: fixed VirtualDisplay crop avoids resize glitches; portrait is shown whole.
-- **Remote control** via standard Accessibility (optional, user-enabled in Settings).
-- **Always-on TV receiver**, **Quick Settings tile** on the phone to start casting without opening
-  the app, and **in-app OTA updates**.
-- English and Português (Brasil) UI, no ads, no telemetry/logging.
+- Baixa latência **1080p60** Espelhamento H.264 por Wi-Fi, taxa de bits VBR de 8–50 Mbps.
+- **Modo de filme**(padrão, sincronização A/V com relógio de áudio) e**Modo de jogo** (menor latência de vidro a vidro).
+- **Rotação**: corte fixo do VirtualDisplay evita falhas de redimensionamento; o retrato é mostrado inteiro.
+- **Controle remoto** via acessibilidade padrão (opcional, habilitado pelo usuário em Configurações).
+- **Receptor de TV sempre ligado**,**bloco Configurações rápidas** no celular para iniciar a transmissão sem abrir
+o app e **atualizações OTA no app**.
+- UI em inglês e português (Brasil), sem anúncios, sem telemetria/registro.
 
-## In-app updates (OTA)
+## Atualizações no app (OTA)
 
-LeanMirror checks the public releases-only repository `Proveyron/universal-eq-releases` for
-releases tagged `leanmirror-v<versionCode>` — the same contract used by the other apps in the hub.
+LeanMirror verifica o repositório público somente de lançamentos `Proveyron/universal-eq-releases ` para lançamentos marcados com ` leanmirror-v<versionCode>` — o mesmo contrato usado por outros apps no hub.
 
-- Silent check on launch (skipped while casting), plus **Check for updates** in the phone and TV
-  **Transmitir** tabs.
-- Each release carries `LeanMirror-<versionName>-universal.apk` and `update.json`
-  (`package`, `versionCode`, `versionName`, `apk`, `sha256`, `notes`).
-- Downloads anonymously (no token compiled in), verifies SHA-256, package name, `versionCode` and
-  signing certificate, then opens Android's PackageInstaller confirmation.
-- **Not now** remembers the dismissed version; a newer version prompts again. Normal users also
-  need to allow "install unknown apps" for LeanMirror once, which the app guides to.
-- OTA only works when the installed APK and update APK are signed by the same key.
+- Verificação silenciosa na inicialização (ignorada durante a transmissão), além de **Verificar atualizações**no celular e na TV**Transmitir** abas.
+- Cada versão carrega `LeanMirror-<versionName>-universal.apk ` e ` update.json`
+(`package`, `versionCode`, `versionName`, `apk`, `sha256`, `notes`).
+- Faz download anonimamente (sem token compilado), verifica SHA-256, nome do pacote, `versionCode` e
+certificado de assinatura e abre a confirmação do PackageInstaller do Android.
+- **Agora não** lembra da versão rejeitada; uma versão mais recente solicita novamente. Usuários normais também
+precisa permitir "instalar apps desconhecidos" para LeanMirror uma vez, para o qual o app orienta.
+- OTA só funciona quando o APK instalado e o APK de atualização são assinados pela mesma chave.
 
-## Technical notes
+## Notas técnicas
 
-### Capture sizes and scaling
+### Tamanhos e dimensionamento de captura
 
-- Landscape capture: **2344x1080**; TV Fill 16:9 shows native 1920x1080 center 1:1. Fit shows the
-  whole 2344x1080; Stretch fills 1920x1080.
-- Portrait capture: **880x1920**; always shown whole (fit ~495x1080 centered).
-- TV output: 1920x1080 @60 Hz.
+- Captura de paisagem: **2344x1080**; TV Fill 16:9 mostra nativo 1920x1080 centro 1:1. Ajustar mostra o
+inteiro 2344x1080; Stretch preenche 1920x1080.
+- Captura de retrato: **880x1920**; sempre mostrado inteiro (ajuste ~495x1080 centralizado).
+- Saída de TV: 1920x1080 @60 Hz.
 
-### Rotation handling
+### Manipulação de rotação
 
-- Fixed VirtualDisplay (API 32+): created once at 2352x1920 and never resized/re-surfaced. On
-  rotation the encoder computes the active crop rect inside the fixed buffer (portrait
-  1268x2756 → 883x1920; landscape 2756x1268 → 2352x1082) and rebinds the persistent GL pacer to
-  the new encoder surface. Legacy API < 32 keeps the resize path.
+- VirtualDisplay corrigido (API 32+): criado uma vez em 2352x1920 e nunca redimensionado/re-apareceu. Sobre
+rotação, o codificador calcula o recorte de corte ativo dentro do buffer fixo (retrato 1268x2756 → 883x1920; paisagem 2756x1268 → 2352x1082) e religa o marcapasso GL persistente à nova superfície do codificador. API legada <32 mantém o caminho de redimensionamento.
 
-### Quality / latency
+### Qualidade/latência
 
-- Movie mode: VBR with peak up to 1.75x average, 2 s GOP, 1 MB async writer queue, 512 KB TCP
-  send buffer, audio-clock-synced video scheduler, early feed for large key-frames.
-- Game mode: immediate pacer draws + `eglSwapInterval(0)`, 1 s GOP, 512 KB writer queue, 256 KB
-  send buffer, direct release from decoder callback, 36-frame startup slack, GL frame coalescing
-  and high-performance Wi-Fi locks on both ends; TV audio queue capped around 60 ms.
-- Audio: 48 kHz stereo PCM, 45 ms low-latency AudioTrack buffer, prebuffer trimming, silence-aware
-  queue shedding, proportional clock glide instead of jumps.
+- Modo filme: VBR com pico de até 1,75x em média, 2 s GOP, fila de gravação assíncrona de 1 MB, TCP de 512 KB
+buffer de envio, agendador de vídeo sincronizado com relógio de áudio, alimentação antecipada para quadros-chave grandes.
+- Modo de jogo: sorteios imediatos do marcapasso + `eglSwapInterval(0)`, 1 s GOP, fila de gravação de 512 KB, 256 KB
+buffer de envio, liberação direta do retorno de chamada do decodificador, folga de inicialização de 36 quadros, coalescência de quadros GL e bloqueios Wi-Fi de alto desempenho em ambas as extremidades; A fila de áudio da TV limitou-se a cerca de 60 ms.
+- Áudio: PCM estéreo de 48 kHz, buffer AudioTrack de baixa latência de 45 ms, corte de pré-buffer, reconhecimento de silêncio
+eliminação de filas, deslizamento proporcional do relógio em vez de saltos.
 
-### Always-on TV receiver
+### Receptor de TV sempre ligado
 
-- `ReceiverService` (TV only; no-op on phones) is a foreground service owning the discovery
-  listener, TCP acceptors, decoder/audio players, GL renderer, HTTP server (APK download + scale)
-  and remote-control channel.
-- Rendering is headless until the Activity attaches a SurfaceView; when the phone handshake
-  completes it opens the Receber tab automatically. Leaving the receiver screen ends the session
-  and the service keeps listening.
+- `ReceiverService` (somente TV; sem operação em celulares) é um serviço de primeiro plano que possui a descoberta
+ouvinte, aceitadores TCP, decodificadores/reprodutores de áudio, renderizador GL, servidor HTTP (download de APK + escala) e canal de controle remoto.
+- A renderização fica sem interface até que a atividade anexe um SurfaceView; quando o aperto de mão do celular
+completa abre a aba Receber automaticamente. Sair da tela do receptor encerra a sessão e o serviço continua escutando.
 
-### Remote control protocol
+### Protocolo de controle remoto
 
-1 move, 2 tap(u,v), 3 back, 4 home, 5 recents, 6 media key, 7 volume, 8 text, 9 pointer(dx,dy),
-10 drag start(u,v), 11 drag move(u,v), 12 drag end(u,v), 13 confirm(u,v). Drag uses chained
-`dispatchGesture` continued strokes; taps wait for an active drag to finish.
+1 movimento, 2 tap(u,v), 3 voltar, 4 home, 5 recentes, 6 tecla de mídia, 7 volume, 8 texto, 9 ponteiro(dx,dy), 10 arrastar início(u,v), 11 arrastar movimento(u,v), 12 arrastar fim(u,v), 13 confirmar(u,v). Arrastar usa traços contínuos `dispatchGesture` encadeados; os toques aguardam a conclusão de um arrasto ativo.
 
-## Source map
+## Mapa de origem
 
-| File | Role |
+| Arquivo | Papel |
 | --- | --- |
-| `MainActivity.java` | Universal activity: Receber/Transmitir tabs, TV view host + remote/air-mouse/key/scale UI, phone cast UI (TV picker, bitrate, game mode, scaling, accessibility card, discovery, projection) |
-| `ReceiverService.java` + `BootReceiver.java` | Always-on TV receiver engine (foreground service: server + GL + scaling + OTA stale-mute cleanup) and boot/update starter |
-| `MirrorService.java` | Phone FGS: MediaProjection, sockets, control loop, wake lock, screen-on wake lock |
-| `VideoEncoder.java` + `GlPacer.java` | H.264 encoder, persistent 60 fps pacer, async writer queue, fixed-VD crop/rebind |
-| `AudioCapture.java` | MediaProjection AudioPlaybackCapture + phone media mute guard (no helper/ADB) |
-| `ControlAccessibilityService.java` | Optional TV remote -> phone touch injection, global actions, text |
-| `OtaUpdater.java` + `UpdateInstallReceiver.java` | GitHub-release OTA: tag lookup, manifest parsing, SHA-256/package/version/signature checks, PackageInstaller session |
-| `CastTileService.java` + `QuickCastActivity.java` | Quick Settings tile to start/stop casting without opening the app |
-| `tv/MirrorGlRenderer.java` | EGL/GLES external-OES renderer (SurfaceTexture input, GPU crop/fit/stretch) |
-| `tv/MirrorVideoRenderer.java` | Decoder, audio-clock scheduler, high/low-latency queuing, key-frame resync |
-| `tv/MirrorAudioPlayer.java` | AudioTrack PCM player, HAL audio clock |
-| `tv/MirrorServer.java` | Discovery, TCP accept, async control channel, session end |
-| `tv/SenderHttpServer.java` | Serves this installed APK at `/LeanMirror.apk` and live scale changes at `/scale?m=N` on port 8080 |
-| `tv/MirrorOverlayView.java`, `tv/Gfx.java`, `tv/CastGlyphs.java` | Minimal waiting screen UI |
-| `res/values*/strings.xml` | English + pt-BR |
+| `MainActivity.java` | Atividade universal: guias Receber/Transmitir, host de visualização de TV + UI remota/air-mouse/tecla/escala, UI de transmissão por celular (seletor de TV, taxa de bits, modo de jogo, dimensionamento, cartão de acessibilidade, descoberta, projeção) |
+| `ReceiverService.java` + `BootReceiver.java` | Mecanismo de receptor de TV sempre ligado (serviço em primeiro plano: servidor + GL + escalonamento + limpeza OTA obsoleto-mudo) e inicializador de inicialização/atualização |
+| `MirrorService.java` | Celular FGS: MediaProjection, soquetes, loop de controle, wake lock, wake lock na tela |
+| `VideoEncoder.java` + `GlPacer.java` | Codificador H.264, marcapasso persistente de 60 fps, fila de gravação assíncrona, corte/religação de VD fixo |
+| `AudioCapture.java` | MediaProjection AudioPlaybackCapture + protetor de mudo de mídia do celular (sem ajudante/ADB) |
+| `ControlAccessibilityService.java` | Controle remoto de TV opcional -> injeção de toque do celular, ações globais, texto |
+| `OtaUpdater.java` + `UpdateInstallReceiver.java` | OTA de lançamento do GitHub: pesquisa de tags, análise de manifesto, verificações SHA-256/pacote/versão/assinatura, sessão PackageInstaller |
+| `CastTileService.java` + `QuickCastActivity.java` | Bloco de configurações rápidas para iniciar/parar a transmissão sem abrir o app |
+| `tv/MirrorGlRenderer.java` | Renderizador OES externo EGL/GLES (entrada SurfaceTexture, corte/ajuste/alongamento de GPU) |
+| `tv/MirrorVideoRenderer.java` | Decodificador, agendador de relógio de áudio, enfileiramento de alta/baixa latência, ressincronização de quadro-chave |
+| `tv/MirrorAudioPlayer.java` | Leitor AudioTrack PCM, relógio de áudio HAL |
+| `tv/MirrorServer.java` | Descoberta, aceitação de TCP, canal de controle assíncrono, fim de sessão |
+| `tv/SenderHttpServer.java` | Serve este APK instalado em `/LeanMirror.apk ` e mudanças de escala ao vivo em `/scale?m=N` na porta 8080 |
+| `tv/MirrorOverlayView.java`, `tv/Gfx.java`, `tv/CastGlyphs.java` | UI de tela de espera mínima |
+| `res/values*/strings.xml` | Inglês + pt-BR |
 
-## Build
+## Construir
 
 ```bat
-gradlew.bat assembleRelease   :: -> app\build\outputs\apk\release\app-release.apk
+gradlew.bat assembleRelease :: -> app\build\outputs\apk\release\app-release.apk
 ```
 
-Copy it to `dist\LeanMirror-3.0.4-universal.apk`. No external daemon, keystore setup, or phone
-grants are needed.
+Copie-o para `dist\LeanMirror-3.0.4-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões de celular são necessários.
 
-## Notes
+## Notas
 
-- No ADB/root/developer options, overlay window, or special appops are required on the phone.
-- DRM-protected apps still block MediaProjection capture.
+- Nenhuma opção ADB/root/desenvolvedor, janela de sobreposição ou apps especiais são necessários no celular.
+- Apps protegidos por DRM ainda bloqueiam a captura do MediaProjection.
