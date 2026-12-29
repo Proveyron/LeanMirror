@@ -1,13 +1,19 @@
 package com.leanhome.mirror;
 
 import android.annotation.SuppressLint;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.AudioFormat;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.projection.MediaProjection;
+import android.os.Build;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -29,8 +35,11 @@ import java.nio.ByteOrder;
  * the phone volume (it stays exactly as the user left it, and changing it while casting has no
  * effect on the TV audio).
  *
- * Fallback path (helper not running): MediaProjection AudioPlaybackCapture, which keeps the audio
- * playing on the phone speaker too.
+ * Fallback path (helper not running): MediaProjection AudioPlaybackCapture. Both paths are
+ * captured before stream volume is applied, so in BOTH cases the app mutes the phone's media
+ * stream (ADJUST_MUTE, a separate mute flag: the volume steps the user set are never written or
+ * changed) and re-mutes if the user presses volume keys while casting, so sound only comes out of
+ * the TV. The previous mute state is restored on stop/disconnect.
  */
 public final class AudioCapture {
     private static final int SAMPLE_RATE = MirrorProto.SAMPLE_RATE;
@@ -48,11 +57,20 @@ public final class AudioCapture {
     private final Listener listener;
     private final Object sendLock = new Object();
 
+    private static final String PREFS = "leanmirror";
+    private static final String KEY_PHONE_MUTE = "audio_phone_muted_by_app";
+
     private volatile boolean running = false;
     private volatile boolean failed = false;
     private AudioRecord record;
     private volatile Socket helperSocket;
     private Thread thread;
+
+    private AudioManager audioManager;
+    private boolean phoneMuteActive = false;
+    private boolean weMutedStream = false;
+    private boolean volumeReceiverRegistered = false;
+    private BroadcastReceiver volumeReceiver;
 
     private long framesCaptured = 0;
     private volatile String mode = "";
@@ -108,12 +126,122 @@ public final class AudioCapture {
             }
         }
         record = null;
+        restorePhoneMedia();
+    }
+
+    /**
+     * Clears a media mute left behind if the app process was killed mid-cast. Safe to call at
+     * service/app startup: it only acts when the persisted "muted by app" marker is set.
+     */
+    static void restoreStaleMute(Context context) {
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_PHONE_MUTE, false)) return;
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && !am.isVolumeFixed() && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+            }
+            prefs.edit().putBoolean(KEY_PHONE_MUTE, false).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Mutes only the STREAM_MUSIC mute flag while casting. The volume index is never modified
+     * (ADJUST_MUTE keeps the user's volume steps intact), and both loopback capture paths tap
+     * audio before stream volume/mute, so TV loudness is unaffected. A receiver re-mutes if the
+     * user unmutes/changes the phone volume during the cast; the original mute state is restored
+     * when the cast ends.
+     */
+    private synchronized void mutePhoneMedia() {
+        if (phoneMuteActive) return;
+        try {
+            if (audioManager == null) {
+                audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager == null || audioManager.isVolumeFixed()) return;
+            phoneMuteActive = true;
+            try {
+                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_PHONE_MUTE, true).apply();
+            } catch (Throwable ignored) {
+            }
+            registerVolumeGuard();
+            if (!audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                weMutedStream = true;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void registerVolumeGuard() {
+        if (volumeReceiverRegistered) return;
+        try {
+            volumeReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (!phoneMuteActive || audioManager == null) return;
+                    if (intent != null && intent.getAction() != null
+                            && "android.media.VOLUME_CHANGED_ACTION".equals(intent.getAction())) {
+                        int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
+                        if (stream != -1 && stream != AudioManager.STREAM_MUSIC) return;
+                    }
+                    try {
+                        if (!audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                                    AudioManager.ADJUST_MUTE, 0);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction("android.media.VOLUME_CHANGED_ACTION");
+            filter.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(volumeReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                ctx.registerReceiver(volumeReceiver, filter);
+            }
+            volumeReceiverRegistered = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private synchronized void restorePhoneMedia() {
+        phoneMuteActive = false;
+        if (volumeReceiverRegistered) {
+            try {
+                ctx.unregisterReceiver(volumeReceiver);
+            } catch (Throwable ignored) {
+            }
+            volumeReceiverRegistered = false;
+        }
+        volumeReceiver = null;
+        try {
+            if (audioManager != null) {
+                if (weMutedStream && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    // ADJUST_UNMUTE restores the audible state without writing the volume index.
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        weMutedStream = false;
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putBoolean(KEY_PHONE_MUTE, false).apply();
+        } catch (Throwable ignored) {
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Helper (loopback, phone muted) first; fall back to MediaProjection capture when absent.
+    // Helper (loopback) first; fall back to MediaProjection capture when absent. Phone media is
+    // muted for the whole session (both modes capture pre-volume, so TV audio stays full level).
     // ---------------------------------------------------------------------------------------------
     private void captureLoop() {
+        mutePhoneMedia();
         try {
             Socket helper = connectHelper();
             if (helper != null) {
@@ -131,6 +259,7 @@ public final class AudioCapture {
                 if (listener != null) listener.onAudioError(String.valueOf(t.getMessage()));
             }
         } finally {
+            restorePhoneMedia();
             running = false;
         }
     }
@@ -162,13 +291,14 @@ public final class AudioCapture {
         mode = "helper";
         boolean fallback = false;
         try {
-            helper.setSoTimeout(1500);
+            // First policy registration + AudioRecord start can be slower on some OEMs (Samsung).
+            helper.setSoTimeout(3000);
             DataInputStream in = new DataInputStream(new BufferedInputStream(helper.getInputStream(), 64 * 1024));
             int ack = in.read();
             if (ack != 6) throw new IOException("helper handshake failed ack=" + ack);
             helper.setSoTimeout(0);
-            // The helper has registered the loopback policy: the phone speaker is silent now.
-            // The phone's media volume is left untouched (loopback capture is pre-volume).
+            // The helper has registered the loopback policy (and the media mute guard is active):
+            // the phone speaker is silent. The phone's media volume value is left untouched.
             if (listener != null) listener.onAudioStatus("audio helper (phone muted)");
             byte[] hdr = new byte[12];
             byte[] pcm = new byte[CHUNK_FRAMES * 4];
@@ -219,7 +349,7 @@ public final class AudioCapture {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Fallback: AudioPlaybackCapture (plays on the phone too)
+    // Fallback: AudioPlaybackCapture (pre-volume; phone speaker stays muted by mutePhoneMedia)
     // ---------------------------------------------------------------------------------------------
     @SuppressLint("MissingPermission")
     private void runProjectionMode() {

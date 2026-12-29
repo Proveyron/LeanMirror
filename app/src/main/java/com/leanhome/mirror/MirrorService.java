@@ -90,6 +90,9 @@ public final class MirrorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        // If a previous cast was killed by the system/install while the phone mute guard was
+        // active, clear the mute flag before starting a fresh session (volume steps untouched).
+        AudioCapture.restoreStaleMute(this);
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID, getString(R.string.notif_channel_name),

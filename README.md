@@ -1,4 +1,4 @@
-# LeanMirror 3.0.1 — one universal APK for TV and phone
+# LeanMirror 3.0.2 — one universal APK for TV and phone
 
 **LeanMirror mirrors your Android phone's screen and audio to an Android TV box over your local
 Wi-Fi — low-latency 1080p60, no Miracast, no dongle and no internet connection required for
@@ -13,7 +13,7 @@ the same Wi-Fi/LAN (or on the phone's own 5G hotspot — see
 [5G router mode](#phone-5g-router-mode-hotspot--lan-streaming)). Tested on an H96 Max X3 TV box
 (Android 9) and a POCO phone (Android 17).
 
-1. Download **`LeanMirror-3.0.1-universal.apk`** from the
+1. Download **`LeanMirror-3.0.2-universal.apk`** from the
    [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) or the
    [Android Hub](https://proveyron.vercel.app/) (also in `dist\`).
 2. Install the **same APK on the TV box** (allow "install unknown apps" for your file manager or
@@ -35,8 +35,9 @@ keys work, and printable keys type into the focused field. See
 - Low-latency **1080p60** H.264 mirroring over Wi-Fi, VBR bitrate 8–50 Mbps.
 - **Movie mode** (default): audio-clock-synced playback for videos; **Game mode**: lowest
   glass-to-glass latency.
-- **Audio on the TV** (48 kHz stereo). With the optional helper daemon the phone speaker is muted
-  while casting and the phone's media volume is never changed — change it freely while casting.
+- **Audio on the TV** (48 kHz stereo). The phone speaker is muted while casting (both capture paths
+  are pre-volume, so TV loudness stays full); the phone's media volume steps are never changed —
+  change them freely while casting.
 - **TV remote / air-mouse / keyboard control**: taps, click-and-drag and QWERTY text input.
 - **Always-on TV receiver**: starts on boot/update and opens automatically when the phone connects.
 - **5G router mode**: share the phone's 5G as a hotspot and stream over that same network.
@@ -56,13 +57,14 @@ scripts\phone-audio-helper.bat <PHONE_SERIAL> :: helper daemon only (re-run afte
 
 The release also attaches `LeanMirrorAudioHelper.jar` (also in `dist\`) and
 `setup-phone.bat` pushes it automatically. Without the helper the app still mirrors audio through
-Android's `AudioPlaybackCapture` fallback: the phone speaker keeps playing and apps that block
-capture stay silent. Remote control requires the accessibility service. TV-side 5G router mode
-needs the two location permissions listed in [Phone 5G router mode](#phone-5g-router-mode-hotspot--lan-streaming).
+Android's `AudioPlaybackCapture` fallback and mutes the phone speaker itself (app-level media mute
+flag; volume steps untouched; apps that block capture stay silent). Remote control requires the
+accessibility service. TV-side 5G router mode needs the two location permissions listed in
+[Phone 5G router mode](#phone-5g-router-mode-hotspot--lan-streaming).
 
 ## What's in the app
 
-The **same APK** (`dist\LeanMirror-3.0.1-universal.apk`, package `com.leanhome.mirror`) is installed on
+The **same APK** (`dist\LeanMirror-3.0.2-universal.apk`, package `com.leanhome.mirror`) is installed on
 the H96 Max X3 TV box and on the POCO phone. Inside the app, functions are split into two tabs:
 
 - **Receber / Receive tab** (receiver, active by default on the TV box): shows the mirrored
@@ -97,7 +99,7 @@ Quieto and QR Studio.
   `versionCode` and signing certificate, then opens Android's PackageInstaller confirmation.
 - **Not now** remembers the dismissed version; a newer version prompts again.
 - OTA works only when the installed APK and the update APK are signed by the same key (this repo's
-  release key). Builds up to 3.0 had no updater, so 3.0 users install 3.0.1 once manually.
+  release key). Builds up to 3.0 had no updater, so 3.0 users install 3.0.1 (or newer) once manually.
 
 ## Capture sizes and scaling
 
@@ -282,10 +284,17 @@ casting.
 shell user (uid 2000). While a LeanMirror client is connected (localhost 47990) it registers a
 loopback-only AudioPolicy (`ROUTE_FLAG_LOOP_BACK`, usages MEDIA/GAME/UNKNOWN), so matched audio is
 routed only to the capture and not to the phone speaker. The loopback mix taps the players'
-PCM before stream volume is applied, so the captured level is always full: the app NEVER
-changes the phone's media volume (it stays as the user left it; changing it while casting has
-no effect on the TV audio). No client -> no policy -> normal phone audio. Without the helper the
-app falls back to `AudioPlaybackCapture` (phone speaker also plays).
+PCM before stream volume is applied, so the captured level is always full.
+
+**Phone speaker mute guard:** on every cast (helper or `AudioPlaybackCapture` fallback) the app
+mutes the phone's `STREAM_MUSIC` using `ADJUST_MUTE` — a separate mute flag, never a volume write.
+The volume steps the user set are preserved; changing phone volume while casting has no effect on
+TV audio, and a `VOLUME_CHANGED` receiver re-mutes the phone if the user unmutes it mid-cast. On
+stop/disconnect the original mute state is restored (stale mutes from killed sessions are cleared
+on the next service start). This guarantees phone silence on OEMs where the loopback policy alone
+doesn't silence the speaker (e.g. Galaxy S24 Ultra) and when the helper daemon is unavailable.
+No client -> no policy -> normal phone audio. Without the helper the app falls back to
+`AudioPlaybackCapture` (pre-volume, so TV audio stays full; the mute guard keeps the phone silent).
 
 Scripts (run from the repository root):
 
@@ -293,7 +302,7 @@ Scripts (run from the repository root):
 scripts\setup-phone.bat PHONE_SERIAL      :: install APK, grants, accessibility, screen timeout, helper daemon
 scripts\phone-audio-helper.bat PHONE_SERIAL  :: start/update the helper daemon (re-run after phone reboot)
 scripts\build-audio-helper.bat            :: compile + d8 -> dist\LeanMirrorAudioHelper.jar
-gradlew.bat assembleRelease               :: -> dist\LeanMirror-3.0.1-universal.apk
+gradlew.bat assembleRelease               :: -> dist\LeanMirror-3.0.2-universal.apk
 ```
 
 Phone ADB grants (persist across `install -r`): `WRITE_SECURE_SETTINGS`, `PROJECT_MEDIA`
