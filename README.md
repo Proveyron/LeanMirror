@@ -1,4 +1,4 @@
-# LeanMirror 3.0.2 — one universal APK for TV and phone
+# LeanMirror 3.0.3 — one universal APK for TV and phone
 
 **LeanMirror mirrors your Android phone's screen and audio to an Android TV box over your local
 Wi-Fi — low-latency 1080p60, no Miracast, no dongle and no internet connection required for
@@ -13,7 +13,7 @@ the same Wi-Fi/LAN (or on the phone's own 5G hotspot — see
 [5G router mode](#phone-5g-router-mode-hotspot--lan-streaming)). Tested on an H96 Max X3 TV box
 (Android 9) and a POCO phone (Android 17).
 
-1. Download **`LeanMirror-3.0.2-universal.apk`** from the
+1. Download **`LeanMirror-3.0.3-universal.apk`** from the
    [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) or the
    [Android Hub](https://proveyron.vercel.app/) (also in `dist\`).
 2. Install the **same APK on the TV box** (allow "install unknown apps" for your file manager or
@@ -64,7 +64,7 @@ accessibility service. TV-side 5G router mode needs the two location permissions
 
 ## What's in the app
 
-The **same APK** (`dist\LeanMirror-3.0.2-universal.apk`, package `com.leanhome.mirror`) is installed on
+The **same APK** (`dist\LeanMirror-3.0.3-universal.apk`, package `com.leanhome.mirror`) is installed on
 the H96 Max X3 TV box and on the POCO phone. Inside the app, functions are split into two tabs:
 
 - **Receber / Receive tab** (receiver, active by default on the TV box): shows the mirrored
@@ -302,7 +302,7 @@ Scripts (run from the repository root):
 scripts\setup-phone.bat PHONE_SERIAL      :: install APK, grants, accessibility, screen timeout, helper daemon
 scripts\phone-audio-helper.bat PHONE_SERIAL  :: start/update the helper daemon (re-run after phone reboot)
 scripts\build-audio-helper.bat            :: compile + d8 -> dist\LeanMirrorAudioHelper.jar
-gradlew.bat assembleRelease               :: -> dist\LeanMirror-3.0.2-universal.apk
+gradlew.bat assembleRelease               :: -> dist\LeanMirror-3.0.3-universal.apk
 ```
 
 Phone ADB grants (persist across `install -r`): `WRITE_SECURE_SETTINGS`, `PROJECT_MEDIA`

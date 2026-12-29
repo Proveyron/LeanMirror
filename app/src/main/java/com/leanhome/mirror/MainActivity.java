@@ -219,6 +219,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("leanmirror", MODE_PRIVATE);
         isTv = detectTvDevice();
+        if (!isTv && !MirrorService.running) {
+            // Clear a media mute marked by a previous cast that was killed mid-session.
+            AudioCapture.restoreStaleMute(getApplicationContext());
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         localStatus = getString(R.string.status_not_mirroring);
         if (isTv) {

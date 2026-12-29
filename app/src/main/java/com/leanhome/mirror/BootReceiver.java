@@ -14,6 +14,9 @@ public class BootReceiver extends BroadcastReceiver {
                 || "android.intent.action.QUICKBOOT_POWERON".equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             ReceiverService.ensureStarted(context);
+            if (!ReceiverService.isTvDevice(context)) {
+                AudioCapture.restoreStaleMute(context);
+            }
         }
     }
 }
