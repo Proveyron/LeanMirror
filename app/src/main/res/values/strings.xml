@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LeanMirror</string>
+    <string name="app_brand">LeanMirror</string>
+
+    <!-- Tabs -->
+    <string name="tab_tv">Receive</string>
+    <string name="tab_phone">Cast</string>
+
+    <!-- Status -->
+    <string name="status_not_mirroring">Not mirroring</string>
+    <string name="status_idle">Idle</string>
+    <string name="status_starting">Starting\u2026</string>
+    <string name="status_starting_to">Starting mirroring to %1$s\u2026</string>
+    <string name="status_confirm_capture">Confirm screen capture on the next dialog\u2026</string>
+    <string name="status_capture_request_failed">Could not request screen capture: %1$s</string>
+    <string name="status_capture_denied">Screen capture permission denied</string>
+    <string name="status_start_failed">Could not start mirroring: %1$s</string>
+    <string name="status_mirroring_to">Mirroring to %1$s\u2026</string>
+    <string name="status_stopping">Stopping\u2026</string>
+    <string name="status_mirroring_stopped">Mirroring stopped</string>
+    <string name="status_streaming_to">Streaming to %1$s</string>
+    <string name="status_streaming_fmt">Streaming %1$s to %2$s</string>
+    <string name="status_screen_capture_stopped">Screen capture stopped</string>
+
+    <!-- Errors -->
+    <string name="err_connect">Could not connect to TV %1$s: %2$s</string>
+    <string name="err_video_stopped">Video stopped: %1$s</string>
+    <string name="err_audio_stopped">Audio stopped: %1$s</string>
+    <string name="err_start_failed">Start failed: %1$s</string>
+    <string name="err_encoder_init">encoder init failed: %1$s</string>
+    <string name="err_encoder_error">encoder error: %1$s</string>
+    <string name="err_connection_lost">connection lost</string>
+
+    <!-- Phone UI (Cast tab) -->
+    <string name="label_tv">TV</string>
+    <string name="label_cast">Transmission</string>
+    <string name="label_quality">Quality</string>
+    <string name="switch_app_mode">Cast a single app</string>
+    <string name="find_tv_button">Refresh</string>
+    <string name="discovery_searching">Searching for TVs\u2026</string>
+    <string name="discovery_searching_hint">No TV found \u2014 type the IP shown on the TV</string>
+    <string name="discovery_found">Found: %1$d</string>
+    <string name="ip_hint">TV IP (e.g. 192.168.0.80)</string>
+    <string name="bitrate_label_short">Bitrate</string>
+    <string name="bitrate_value_format">%1$d Mbps</string>
+    <string name="bitrate_range_min">%1$d Mbps</string>
+    <string name="bitrate_range_max">%1$d Mbps</string>
+    <string-array name="bitrate_hints">
+        <item>Light</item>
+        <item>Economy</item>
+        <item>Good</item>
+        <item>Very good</item>
+        <item>Recommended</item>
+        <item>High</item>
+        <item>Very high</item>
+        <item>Ultra</item>
+    </string-array>
+    <string name="game_mode_title">Game mode</string>
+    <string name="game_mode_sub">Lower latency for games and cursor</string>
+    <string name="scale_section">Screen scaling</string>
+    <string name="scale_fill">Fill</string>
+    <string name="scale_fit">Fit</string>
+    <string name="scale_stretch">Stretch</string>
+    <string name="scale_hint">Landscape video: Fill crops the side bars for 16:9, Fit shows everything, Stretch fills the screen. Portrait video is always shown whole.</string>
+    <string name="scale_toast_format">Scaling: %1$s</string>
+    <string name="start_button">Start mirroring</string>
+    <string name="stop_button">Stop mirroring</string>
+    <string name="toast_pick_tv">Pick a TV or type its IP</string>
+    <string name="toast_pick_app">Pick an app first</string>
+    <string name="toast_audio_denied">Audio permission denied \u2014 video only</string>
+    <string name="toast_mirroring_started">Mirroring started</string>
+
+    <!-- 5G router (phone hotspot) -->
+    <string name="hotspot_section">5G router</string>
+    <string name="hotspot_title">Phone Wi-Fi router</string>
+    <string name="hotspot_sub">Shares 5G and puts the TV on the phone Wi-Fi</string>
+    <string name="hotspot_status_off">Off \u00b7 TV stays on the current Wi-Fi</string>
+    <string name="hotspot_status_on">On \u00b7 connect the TV to the phone Wi-Fi</string>
+    <string name="hotspot_status_on_format">On \u00b7 network %1$s \u00b7 password %2$s</string>
+    <string name="hotspot_status_on_nopass_format">On \u00b7 network %1$s</string>
+    <string name="hotspot_starting">Starting the router\u2026</string>
+    <string name="hotspot_stopping">Stopping the router\u2026</string>
+    <string name="hotspot_needs_helper">Helper inactive \u2014 run scripts\\phone-audio-helper.bat on the PC</string>
+    <string name="hotspot_error">Could not start the router</string>
+    <string name="hotspot_tv_switching">Router on \u00b7 TV switching to the phone Wi-Fi\u2026</string>
+
+    <!-- Placeholder: Receive tab on the phone -->
+    <string name="tv_tab_title">Receive mode</string>
+    <string name="tv_tab_body">LeanMirror on the TV is always receiving in the background. Use the Cast tab here on the phone to pick the TV and start mirroring.</string>
+
+    <!-- TV Transmitir tab -->
+    <string name="tv_cast_sub">The receiver is always active in the background.</string>
+    <string name="tv_cast_info_title">Receiving is automatic</string>
+    <string name="tv_cast_info_body">Open LeanMirror on the phone, tap Cast, pick this TV and start mirroring. The video opens here by itself \u2014 no need to open this app on the TV first. All options (bitrate, game mode and scaling) are in the Cast tab on the phone.</string>
+
+    <!-- Quick Settings tile -->
+    <string name="tile_label">Cast screen</string>
+    <string name="tile_subtitle_idle">Tap to start</string>
+    <string name="tile_subtitle_active">Casting to %1$s</string>
+    <string name="tile_subtitle_casting">Casting</string>
+
+    <!-- Notifications / accessibility -->
+    <string name="notif_channel_name">Mirroring session</string>
+    <string name="notif_title">LeanMirror</string>
+    <string name="notif_starting">Starting mirroring to %1$s\u2026</string>
+    <string name="notif_streaming_60">Streaming to %1$s \u2022 60 fps</string>
+    <string name="notif_streaming_status">Streaming to %1$s \u2022 %2$s</string>
+    <string name="notif_stop">Stop mirroring</string>
+    <string name="notif_receiver_channel">LeanMirror receiver</string>
+    <string name="notif_receiver_ready">Ready to receive</string>
+    <string name="notif_receiver_streaming">Receiving a mirror session</string>
+    <string name="control_service_label">LeanMirror remote control</string>
+    <string name="control_service_description">Lets the TV remote move the cursor, tap, drag and send Back/Home/text while casting.</string>
+
+    <!-- TV waiting overlay (minimal) -->
+    <string name="mirror_topbar_sub">LEANMIRROR TV  \u2022  1080P60</string>
+    <string name="mirror_topbar_pill_format">%1$s</string>
+    <string name="mirror_topbar_no_wifi">no Wi-Fi</string>
+    <string name="mirror_waiting_title">Waiting for the phone\u2026</string>
+    <string name="mirror_waiting_hint">Open LeanMirror on the phone and tap Cast</string>
+    <string name="mirror_footer_left_format">%1$s  \u2022  LeanMirror 3.0</string>
+    <string name="mirror_footer_right">1080p60  \u2022  PCM</string>
+    <string name="mirror_connected_hint">Connected \u2022 %1$s\nClick/OK: tap \u2022 hold click/OK + move: drag \u2022 QWERTY types \u2022 BACK: phone back</string>
+    <string name="mirror_rotate_hint">Rotate the phone to landscape for fullscreen</string>
+    <string name="tv_volume_toast">TV volume: %1$d%%</string>
+</resources>

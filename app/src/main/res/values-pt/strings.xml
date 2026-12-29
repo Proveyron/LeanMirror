@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LeanMirror</string>
+    <string name="app_brand">LeanMirror</string>
+
+    <!-- Tabs -->
+    <string name="tab_tv">Receber</string>
+    <string name="tab_phone">Transmitir</string>
+
+    <!-- Status -->
+    <string name="status_not_mirroring">N\u00e3o espelhando</string>
+    <string name="status_idle">Ocioso</string>
+    <string name="status_starting">Iniciando\u2026</string>
+    <string name="status_starting_to">Iniciando espelhamento para %1$s\u2026</string>
+    <string name="status_confirm_capture">Confirme a captura de tela na pr\u00f3xima janela\u2026</string>
+    <string name="status_capture_request_failed">N\u00e3o foi poss\u00edvel pedir a captura de tela: %1$s</string>
+    <string name="status_capture_denied">Permiss\u00e3o de captura negada</string>
+    <string name="status_start_failed">N\u00e3o foi poss\u00edvel iniciar: %1$s</string>
+    <string name="status_mirroring_to">Espelhando para %1$s\u2026</string>
+    <string name="status_stopping">Parando\u2026</string>
+    <string name="status_mirroring_stopped">Espelhamento parado</string>
+    <string name="status_streaming_to">Transmitindo para %1$s</string>
+    <string name="status_streaming_fmt">Transmitindo %1$s para %2$s</string>
+    <string name="status_screen_capture_stopped">Captura de tela encerrada</string>
+
+    <!-- Errors -->
+    <string name="err_connect">N\u00e3o foi poss\u00edvel conectar \u00e0 TV %1$s: %2$s</string>
+    <string name="err_video_stopped">V\u00eddeo parou: %1$s</string>
+    <string name="err_audio_stopped">\u00c1udio parou: %1$s</string>
+    <string name="err_start_failed">Falha ao iniciar: %1$s</string>
+    <string name="err_encoder_init">falha ao iniciar o codificador: %1$s</string>
+    <string name="err_encoder_error">erro no codificador: %1$s</string>
+    <string name="err_connection_lost">conex\u00e3o perdida</string>
+
+    <!-- Phone UI (aba Transmitir) -->
+    <string name="label_tv">TV</string>
+    <string name="label_cast">Transmiss\u00e3o</string>
+    <string name="label_quality">Qualidade</string>
+    <string name="switch_app_mode">Transmitir apenas um app</string>
+    <string name="find_tv_button">Buscar</string>
+    <string name="discovery_searching">Procurando TVs\u2026</string>
+    <string name="discovery_searching_hint">Nenhuma TV encontrada \u2014 digite o IP mostrado na TV</string>
+    <string name="discovery_found">Encontrada: %1$d</string>
+    <string name="ip_hint">IP da TV (ex.: 192.168.0.80)</string>
+    <string name="bitrate_label_short">Taxa de bits</string>
+    <string name="bitrate_value_format">%1$d Mbps</string>
+    <string name="bitrate_range_min">%1$d Mbps</string>
+    <string name="bitrate_range_max">%1$d Mbps</string>
+    <string-array name="bitrate_hints">
+        <item>Leve</item>
+        <item>Econ\u00f4mico</item>
+        <item>Bom</item>
+        <item>Muito bom</item>
+        <item>Recomendado</item>
+        <item>Alto</item>
+        <item>Muito alto</item>
+        <item>Ultra</item>
+    </string-array>
+    <string name="game_mode_title">Modo jogo</string>
+    <string name="game_mode_sub">Menor lat\u00eancia para jogos e cursor</string>
+    <string name="scale_section">Escala da tela</string>
+    <string name="scale_fill">Preencher</string>
+    <string name="scale_fit">Ajustar</string>
+    <string name="scale_stretch">Esticar</string>
+    <string name="scale_hint">V\u00eddeo horizontal: Preencher corta as tarjas laterais para 16:9, Ajustar mostra tudo, Esticar preenche a tela. Na vertical o celular aparece sempre inteiro.</string>
+    <string name="scale_toast_format">Escala: %1$s</string>
+    <string name="start_button">Iniciar espelhamento</string>
+    <string name="stop_button">Parar espelhamento</string>
+    <string name="toast_pick_tv">Escolha uma TV ou digite o IP</string>
+    <string name="toast_pick_app">Escolha um app primeiro</string>
+    <string name="toast_audio_denied">Permiss\u00e3o de \u00e1udio negada \u2014 s\u00f3 v\u00eddeo</string>
+    <string name="toast_mirroring_started">Espelhamento iniciado</string>
+
+    <!-- Roteador 5G (hotspot do celular) -->
+    <string name="hotspot_section">Roteador 5G</string>
+    <string name="hotspot_title">Roteador do celular</string>
+    <string name="hotspot_sub">Compartilha o 5G e coloca a TV no Wi-Fi do celular</string>
+    <string name="hotspot_status_off">Desligado \u00b7 a TV continua no Wi-Fi atual</string>
+    <string name="hotspot_status_on">Ativo \u00b7 conecte a TV no Wi-Fi do celular</string>
+    <string name="hotspot_status_on_format">Ativo \u00b7 rede %1$s \u00b7 senha %2$s</string>
+    <string name="hotspot_status_on_nopass_format">Ativo \u00b7 rede %1$s</string>
+    <string name="hotspot_starting">Ativando o roteador\u2026</string>
+    <string name="hotspot_stopping">Desligando o roteador\u2026</string>
+    <string name="hotspot_needs_helper">Assistente inativo \u2014 rode scripts\\phone-audio-helper.bat no PC</string>
+    <string name="hotspot_error">N\u00e3o foi poss\u00edvel ativar o roteador</string>
+    <string name="hotspot_tv_switching">Roteador ativo \u00b7 TV conectando ao Wi-Fi do celular\u2026</string>
+
+    <!-- Placeholder: aba Receber no celular -->
+    <string name="tv_tab_title">Modo receber</string>
+    <string name="tv_tab_body">O LeanMirror na TV j\u00e1 fica recebendo em segundo plano. Use a aba Transmitir aqui no celular para escolher a TV e iniciar o espelhamento.</string>
+
+    <!-- Aba Transmitir na TV -->
+    <string name="tv_cast_sub">O receptor fica sempre ativo em segundo plano.</string>
+    <string name="tv_cast_info_title">Receber \u00e9 autom\u00e1tico</string>
+    <string name="tv_cast_info_body">Abra o LeanMirror no celular, toque em Transmitir, escolha esta TV e inicie o espelhamento. O v\u00eddeo abre aqui sozinho \u2014 n\u00e3o precisa abrir o app na TV antes. Todas as op\u00e7\u00f5es (taxa, modo jogo e escala) ficam na aba Transmitir do celular.</string>
+
+    <!-- Quick Settings tile -->
+    <string name="tile_label">Espelhar tela</string>
+    <string name="tile_subtitle_idle">Toque para iniciar</string>
+    <string name="tile_subtitle_active">Transmitindo para %1$s</string>
+    <string name="tile_subtitle_casting">Transmitindo</string>
+
+    <!-- Notifications / accessibility -->
+    <string name="notif_channel_name">Sess\u00e3o de espelhamento</string>
+    <string name="notif_title">LeanMirror</string>
+    <string name="notif_starting">Iniciando espelhamento para %1$s\u2026</string>
+    <string name="notif_streaming_60">Transmitindo para %1$s \u2022 60 fps</string>
+    <string name="notif_streaming_status">Transmitindo para %1$s \u2022 %2$s</string>
+    <string name="notif_stop">Parar espelhamento</string>
+    <string name="notif_receiver_channel">Receptor LeanMirror</string>
+    <string name="notif_receiver_ready">Pronto para receber</string>
+    <string name="notif_receiver_streaming">Recebendo uma transmiss\u00e3o</string>
+    <string name="control_service_label">Controle remoto do LeanMirror</string>
+    <string name="control_service_description">Permite ao controle da TV mover o cursor, tocar, arrastar e enviar Voltar/In\u00edcio/texto durante a transmiss\u00e3o.</string>
+
+    <!-- TV waiting overlay (minimal) -->
+    <string name="mirror_topbar_sub">LEANMIRROR TV  \u2022  1080P60</string>
+    <string name="mirror_topbar_pill_format">%1$s</string>
+    <string name="mirror_topbar_no_wifi">sem Wi-Fi</string>
+    <string name="mirror_waiting_title">Aguardando o celular\u2026</string>
+    <string name="mirror_waiting_hint">Abra o LeanMirror no celular e toque em Transmitir</string>
+    <string name="mirror_footer_left_format">%1$s  \u2022  LeanMirror 3.0</string>
+    <string name="mirror_footer_right">1080p60  \u2022  PCM</string>
+    <string name="mirror_connected_hint">Conectado \u2022 %1$s\nClique/OK: toca \u2022 segure e mova: arrasta \u2022 teclado QWERTY digita \u2022 VOLTAR: celular</string>
+    <string name="mirror_rotate_hint">Gire o celular para paisagem para tela cheia</string>
+    <string name="tv_volume_toast">Volume da TV: %1$d%%</string>
+</resources>
