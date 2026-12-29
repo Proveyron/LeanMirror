@@ -14,7 +14,8 @@ the same Wi-Fi/LAN (or on the phone's own 5G hotspot — see
 (Android 9) and a POCO phone (Android 17).
 
 1. Download **`LeanMirror-3.0.1-universal.apk`** from the
-   [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) (also in `dist\`).
+   [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) or the
+   [Android Hub](https://android-hub-gamma.vercel.app/) (also in `dist\`).
 2. Install the **same APK on the TV box** (allow "install unknown apps" for your file manager or
    browser if asked) and open LeanMirror once. The receiver service then stays running in the
    background and also starts on boot and after updates.
