@@ -124,4 +124,22 @@
     <string name="mirror_connected_hint">Conectado \u2022 %1$s\nClique/OK: toca \u2022 segure e mova: arrasta \u2022 teclado QWERTY digita \u2022 VOLTAR: celular</string>
     <string name="mirror_rotate_hint">Gire o celular para paisagem para tela cheia</string>
     <string name="tv_volume_toast">Volume da TV: %1$d%%</string>
+
+    <string name="update_title">Atualiza\u00e7\u00e3o dispon\u00edvel</string>
+    <string name="update_version">Vers\u00e3o %1$s</string>
+    <string name="update_notes_fallback">Novidades desta vers\u00e3o.</string>
+    <string name="update_prompt">Baixar e instalar a atualiza\u00e7\u00e3o agora?</string>
+    <string name="update_now">Atualizar</string>
+    <string name="update_later">Agora n\u00e3o</string>
+    <string name="update_downloading">Baixando\u2026 %1$d%%</string>
+    <string name="update_verifying">Verificando pacote\u2026</string>
+    <string name="update_permission">Permita que o LeanMirror instale apps desconhecidos e procure atualiza\u00e7\u00f5es novamente para concluir a instala\u00e7\u00e3o.</string>
+    <string name="update_settings">Abrir configura\u00e7\u00f5es</string>
+    <string name="update_error">Falha na atualiza\u00e7\u00e3o: %1$s</string>
+    <string name="update_install_error">N\u00e3o foi poss\u00edvel instalar: %1$s</string>
+    <string name="update_installed">Atualiza\u00e7\u00e3o instalada.</string>
+    <string name="update_checking">Verificando atualiza\u00e7\u00f5es\u2026</string>
+    <string name="update_up_to_date">Voc\u00ea est\u00e1 na vers\u00e3o %1$s, a mais recente.</string>
+    <string name="update_check_failed">N\u00e3o foi poss\u00edvel verificar: %1$s</string>
+    <string name="update_check">Procurar atualiza\u00e7\u00f5es</string>
 </resources>

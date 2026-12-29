@@ -1,4 +1,4 @@
-# LeanMirror 3.0 — one universal APK for TV and phone
+# LeanMirror 3.0.1 — one universal APK for TV and phone
 
 **LeanMirror mirrors your Android phone's screen and audio to an Android TV box over your local
 Wi-Fi — low-latency 1080p60, no Miracast, no dongle and no internet connection required for
@@ -13,7 +13,7 @@ the same Wi-Fi/LAN (or on the phone's own 5G hotspot — see
 [5G router mode](#phone-5g-router-mode-hotspot--lan-streaming)). Tested on an H96 Max X3 TV box
 (Android 9) and a POCO phone (Android 17).
 
-1. Download **`LeanMirror-3.0-universal.apk`** from the
+1. Download **`LeanMirror-3.0.1-universal.apk`** from the
    [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) (also in `dist\`).
 2. Install the **same APK on the TV box** (allow "install unknown apps" for your file manager or
    browser if asked) and open LeanMirror once. The receiver service then stays running in the
@@ -40,6 +40,8 @@ keys work, and printable keys type into the focused field. See
 - **Always-on TV receiver**: starts on boot/update and opens automatically when the phone connects.
 - **5G router mode**: share the phone's 5G as a hotspot and stream over that same network.
 - **Quick Settings tile** on the phone to start casting without opening the app.
+- **In-app OTA updates** from GitHub Releases (automatic check on launch + manual
+  "Check for updates" button, SHA-256 / package / version / signature verification).
 - English and Português (Brasil) UI, no ads and no telemetry/logging.
 
 **Optional phone extras (one-time ADB setup):** the TV-only audio (muted phone speaker), remote
@@ -59,7 +61,7 @@ needs the two location permissions listed in [Phone 5G router mode](#phone-5g-ro
 
 ## What's in the app
 
-The **same APK** (`dist\LeanMirror-3.0-universal.apk`, package `com.leanhome.mirror`) is installed on
+The **same APK** (`dist\LeanMirror-3.0.1-universal.apk`, package `com.leanhome.mirror`) is installed on
 the H96 Max X3 TV box and on the POCO phone. Inside the app, functions are split into two tabs:
 
 - **Receber / Receive tab** (receiver, active by default on the TV box): shows the mirrored
@@ -79,6 +81,22 @@ them, LEFT/RIGHT selects, OK opens, DOWN/BACK returns); they hide while casting.
 
 The old TV-only app (`..\LeanCast`, `com.leanhome.cast`) is retired;
 LeanHome 1.2 launches `com.leanhome.mirror` for its LeanMirror tile.
+
+## In-app updates (OTA)
+
+LeanMirror checks the public releases-only repository `Proveyron/universal-eq-releases` for
+releases tagged `leanmirror-v<versionCode>` — the same contract used by RTA 31, Universal EQ,
+Quieto and QR Studio.
+
+- Silent check on launch (skipped while a cast is active), plus a **Check for updates** button in
+  the phone **Transmitir** tab and in the TV **Transmitir** tab.
+- Each release carries `LeanMirror-<versionName>-universal.apk` and `update.json`
+  (`package`, `versionCode`, `versionName`, `apk`, `sha256`, `notes`).
+- The app downloads anonymously (no token is compiled in), verifies SHA-256, package name,
+  `versionCode` and signing certificate, then opens Android's PackageInstaller confirmation.
+- **Not now** remembers the dismissed version; a newer version prompts again.
+- OTA works only when the installed APK and the update APK are signed by the same key (this repo's
+  release key). Builds up to 3.0 had no updater, so 3.0 users install 3.0.1 once manually.
 
 ## Capture sizes and scaling
 
@@ -274,7 +292,7 @@ Scripts (run from the repository root):
 scripts\setup-phone.bat PHONE_SERIAL      :: install APK, grants, accessibility, screen timeout, helper daemon
 scripts\phone-audio-helper.bat PHONE_SERIAL  :: start/update the helper daemon (re-run after phone reboot)
 scripts\build-audio-helper.bat            :: compile + d8 -> dist\LeanMirrorAudioHelper.jar
-gradlew.bat assembleRelease               :: -> dist\LeanMirror-3.0-universal.apk
+gradlew.bat assembleRelease               :: -> dist\LeanMirror-3.0.1-universal.apk
 ```
 
 Phone ADB grants (persist across `install -r`): `WRITE_SECURE_SETTINGS`, `PROJECT_MEDIA`
@@ -295,6 +313,7 @@ and `ACCESS_COARSE_LOCATION` (needed by `TvWifi` to join/leave the phone hotspot
 | `HotspotClient.java` | Phone app client for the helper hotspot control port (127.0.0.1:47991) |
 | `TvWifi.java` | TV-side Wi-Fi switcher: join phone hotspot on `/wifi`, return home on `/wifi?home=1` or hotspot loss |
 | `MirrorService.java` | Phone FGS: MediaProjection, sockets, control loop, wake lock/timeout |
+| `OtaUpdater.java` + `UpdateInstallReceiver.java` | GitHub-release OTA: tag lookup, manifest parsing, SHA-256 / package / version / signature checks, PackageInstaller session |
 | `VideoEncoder.java` + `GlPacer.java` | MediaTek H.264 encoder, 60 fps pacer, async writer queue, bitrate/high-latency format |
 | `AudioCapture.java` | Helper-mode PCM capture (phone muted, phone volume untouched) + AudioPlaybackCapture fallback |
 | `ControlAccessibilityService.java` | TV remote -> phone touch injection, global actions, text |

@@ -2,8 +2,10 @@ package com.leanhome.mirror;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -44,6 +46,7 @@ import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -54,6 +57,7 @@ import android.widget.Toast;
 import com.leanhome.mirror.tv.MirrorOverlayView;
 import com.leanhome.mirror.tv.MirrorServer;
 
+import java.io.File;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
@@ -203,6 +207,9 @@ public class MainActivity extends Activity {
     private int viewW = 0, viewH = 0;
     private boolean streaming = false;
     private boolean rotateHintShown = false;
+    private boolean updateChecking = false;
+    private boolean autoUpdateChecked = false;
+    private AlertDialog updateDialog;
 
     // ---------------------------------------------------------------------------------------------
     // Lifecycle
@@ -322,6 +329,7 @@ public class MainActivity extends Activity {
             updateRunningUi();
             refreshHotspotUi();
         }
+        maybeAutoCheckUpdates();
     }
 
     @Override
@@ -359,6 +367,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (updateDialog != null) {
+            try {
+                updateDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            updateDialog = null;
+        }
         if (discoveryHandler != null) discoveryHandler.removeCallbacksAndMessages(null);
         if (discoveryThread != null) {
             discoveryThread.quitSafely();
@@ -1154,6 +1169,7 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(startButton, blp);
+        root.addView(makeUpdateButton(false));
 
         return scroll;
     }
@@ -1993,6 +2009,7 @@ public class MainActivity extends Activity {
         ib.setPadding(0, dp(4), 0, 0);
         info.addView(ib);
         root.addView(info);
+        root.addView(makeUpdateButton(true));
         return sv;
     }
 
@@ -2141,6 +2158,7 @@ public class MainActivity extends Activity {
             } else {
                 if (currentTab == TAB_TV && tvPane != null) tvPane.requestFocus();
                 refreshOverlay();
+                maybeAutoCheckUpdates();
             }
         }
     }
@@ -2657,5 +2675,267 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // OTA updates (GitHub Releases, same release contract as RTA 31 / Universal EQ)
+    // ---------------------------------------------------------------------------------------------
+
+    private TextView makeUpdateButton(boolean tvStyle) {
+        final TextView b = new TextView(this);
+        b.setText(R.string.update_check);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, tvStyle ? 14 : 13);
+        b.setGravity(Gravity.CENTER);
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (tvStyle) {
+            lp.topMargin = dp(18);
+            b.setTextColor(0xFFEAF1FA);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setBackground(rounded(0xFF18324F, 10, 0x22FFFFFF));
+            b.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    v.setBackground(rounded(hasFocus ? 0xFF254B78 : 0xFF18324F, 10,
+                            hasFocus ? 0x88FFFFFF : 0x22FFFFFF));
+                }
+            });
+        } else {
+            lp.topMargin = dp(8);
+            b.setTextColor(0xFF9FB6D2);
+        }
+        b.setLayoutParams(lp);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                maybeCheckUpdates(true);
+            }
+        });
+        return b;
+    }
+
+    /** Silent launch check, once per Activity session; skipped while a cast is active. */
+    private void maybeAutoCheckUpdates() {
+        if (autoUpdateChecked || streaming || isFinishing() || updateDialog != null) return;
+        autoUpdateChecked = true;
+        maybeCheckUpdates(false);
+    }
+
+    private void maybeCheckUpdates(final boolean manual) {
+        if (updateChecking) return;
+        if (manual) Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show();
+        final long dismissed = prefs != null ? prefs.getLong("updateDismissedVersion", 0L) : 0L;
+        updateChecking = true;
+        final Context appCtx = getApplicationContext();
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                OtaUpdater.UpdateInfo info = null;
+                String failure = null;
+                try {
+                    info = new OtaUpdater(appCtx).findUpdate();
+                } catch (Throwable e) {
+                    failure = e.getMessage() != null ? e.getMessage() : e.toString();
+                }
+                final OtaUpdater.UpdateInfo found = info;
+                final String error = failure;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateChecking = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        if (found != null && (manual || found.versionCode > dismissed)) {
+                            showUpdatePrompt(found);
+                        } else if (manual) {
+                            if (error != null) {
+                                Toast.makeText(MainActivity.this,
+                                        getString(R.string.update_check_failed, error), Toast.LENGTH_LONG).show();
+                            } else {
+                                Toast.makeText(MainActivity.this,
+                                        getString(R.string.update_up_to_date, OtaUpdater.installedVersionName(appCtx)),
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    }
+                });
+            }
+        }, "LeanMirrorOta");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showUpdatePrompt(final OtaUpdater.UpdateInfo info) {
+        if (isFinishing() || updateDialog != null) return;
+        String notes = info.notes != null && !info.notes.trim().isEmpty()
+                ? info.notes.trim() : getString(R.string.update_notes_fallback);
+        String message = getString(R.string.update_version, info.versionName) + "\n\n" + notes
+                + "\n\n" + getString(R.string.update_prompt);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(R.string.update_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.update_now, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startUpdateDownload(info);
+                    }
+                })
+                .setNegativeButton(R.string.update_later, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (prefs != null) {
+                            prefs.edit().putLong("updateDismissedVersion", info.versionCode).apply();
+                        }
+                    }
+                });
+        AlertDialog d = b.create();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (updateDialog == dialog) updateDialog = null;
+            }
+        });
+        updateDialog = d;
+        d.show();
+    }
+
+    private void startUpdateDownload(final OtaUpdater.UpdateInfo info) {
+        if (isFinishing()) return;
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(22);
+        box.setPadding(pad, dp(10), pad, dp(6));
+        final TextView status = new TextView(this);
+        status.setText(getString(R.string.update_downloading, 0));
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(status);
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setIndeterminate(false);
+        bar.setProgress(0);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(14);
+        box.addView(bar, blp);
+
+        final AlertDialog progress = new AlertDialog.Builder(this)
+                .setTitle(R.string.update_title)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        progress.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (updateDialog == dialog) updateDialog = null;
+            }
+        });
+        updateDialog = progress;
+        progress.show();
+
+        final Context appCtx = getApplicationContext();
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final OtaUpdater updater = new OtaUpdater(appCtx);
+                try {
+                    File file = updater.download(info, new OtaUpdater.ProgressListener() {
+                        @Override
+                        public void onProgress(final int percent) {
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (updateDialog != progress) return;
+                                    if (percent >= 0) {
+                                        bar.setIndeterminate(false);
+                                        bar.setProgress(percent);
+                                        status.setText(getString(R.string.update_downloading, percent));
+                                    } else {
+                                        bar.setIndeterminate(true);
+                                        status.setText(R.string.update_verifying);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    final File apk = file;
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (updateDialog == progress) {
+                                updateDialog = null;
+                                progress.dismiss();
+                            }
+                            try {
+                                updater.install(apk);
+                            } catch (OtaUpdater.InstallPermissionRequired e) {
+                                showInstallPermission();
+                            } catch (Throwable e) {
+                                showUpdateError(String.valueOf(e.getMessage()));
+                            }
+                        }
+                    });
+                } catch (final Throwable e) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (updateDialog == progress) {
+                                updateDialog = null;
+                                progress.dismiss();
+                            }
+                            showUpdateError(e.getMessage() != null ? e.getMessage() : e.toString());
+                        }
+                    });
+                }
+            }
+        }, "LeanMirrorOtaDownload");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showInstallPermission() {
+        if (isFinishing() || updateDialog != null) return;
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle(R.string.update_title)
+                .setMessage(R.string.update_permission)
+                .setPositiveButton(R.string.update_settings, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            new OtaUpdater(getApplicationContext()).openInstallSettings();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                })
+                .setNegativeButton(R.string.update_later, null)
+                .create();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (updateDialog == dialog) updateDialog = null;
+            }
+        });
+        updateDialog = d;
+        d.show();
+    }
+
+    private void showUpdateError(String message) {
+        if (isFinishing() || updateDialog != null) return;
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle(R.string.update_title)
+                .setMessage(getString(R.string.update_error, message == null ? "" : message))
+                .setPositiveButton(android.R.string.ok, null)
+                .create();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (updateDialog == dialog) updateDialog = null;
+            }
+        });
+        updateDialog = d;
+        d.show();
     }
 }

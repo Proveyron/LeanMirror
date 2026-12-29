@@ -124,4 +124,22 @@
     <string name="mirror_connected_hint">Connected \u2022 %1$s\nClick/OK: tap \u2022 hold click/OK + move: drag \u2022 QWERTY types \u2022 BACK: phone back</string>
     <string name="mirror_rotate_hint">Rotate the phone to landscape for fullscreen</string>
     <string name="tv_volume_toast">TV volume: %1$d%%</string>
+
+    <string name="update_title">Update available</string>
+    <string name="update_version">Version %1$s</string>
+    <string name="update_notes_fallback">Changes in this version.</string>
+    <string name="update_prompt">Download and install the update now?</string>
+    <string name="update_now">Update</string>
+    <string name="update_later">Not now</string>
+    <string name="update_downloading">Downloading\u2026 %1$d%%</string>
+    <string name="update_verifying">Verifying package\u2026</string>
+    <string name="update_permission">Allow LeanMirror to install unknown apps, then check for updates again to finish installing.</string>
+    <string name="update_settings">Open settings</string>
+    <string name="update_error">Update failed: %1$s</string>
+    <string name="update_install_error">Could not install: %1$s</string>
+    <string name="update_installed">Update installed.</string>
+    <string name="update_checking">Checking for updates\u2026</string>
+    <string name="update_up_to_date">You are on version %1$s, the latest.</string>
+    <string name="update_check_failed">Could not check for updates: %1$s</string>
+    <string name="update_check">Check for updates</string>
 </resources>
