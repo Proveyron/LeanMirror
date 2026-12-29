@@ -20,11 +20,9 @@ import java.net.Socket;
  */
 public final class SenderHttpServer {
 
-    /** Control requests from the phone (HTTP thread): scale changes and hotspot Wi-Fi switching. */
+    /** Control requests from the phone (HTTP thread): scale changes. */
     public interface ControlCallback {
         void onScaleRequested(int mode);
-        void onWifiRequest(String ssid, String pass, int timeoutSec);
-        void onWifiHome();
     }
 
     private final Context ctx;
@@ -129,33 +127,6 @@ public final class SenderHttpServer {
             } else {
                 sendText(out, "400 Bad Request", "text/plain", "bad mode");
             }
-        } else if (path.equals("/wifi")) {
-            String ssid = null, pass = "", home = null;
-            int timeout = 90;
-            for (String kv : query.split("&")) {
-                int eq = kv.indexOf('=');
-                if (eq <= 0) continue;
-                String k = kv.substring(0, eq);
-                String v = urlDecode(kv.substring(eq + 1));
-                if (k.equals("ssid")) ssid = v;
-                else if (k.equals("pass")) pass = v;
-                else if (k.equals("home")) home = v;
-                else if (k.equals("timeout")) {
-                    try {
-                        timeout = Integer.parseInt(v);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-            if ("1".equals(home) || "true".equalsIgnoreCase(home)) {
-                if (callback != null) callback.onWifiHome();
-                sendText(out, "200 OK", "text/plain", "OK home");
-            } else if (ssid != null && !ssid.isEmpty()) {
-                if (callback != null) callback.onWifiRequest(ssid, pass != null ? pass : "", timeout);
-                sendText(out, "200 OK", "text/plain", "OK wifi");
-            } else {
-                sendText(out, "400 Bad Request", "text/plain", "bad wifi params");
-            }
         } else if (path.equals("/LeanMirror.apk") || path.equals("/leancast.apk")) {
             InputStream in = null;
             long apkLen = 0;
@@ -207,11 +178,4 @@ public final class SenderHttpServer {
         out.write(s.getBytes("ISO-8859-1"));
     }
 
-    private static String urlDecode(String s) {
-        try {
-            return java.net.URLDecoder.decode(s, "UTF-8");
-        } catch (Throwable t) {
-            return s;
-        }
-    }
 }

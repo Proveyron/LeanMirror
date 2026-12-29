@@ -3,12 +3,15 @@ package com.leanhome.mirror;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.accessibilityservice.GestureDescription.StrokeDescription;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -17,13 +20,33 @@ import android.view.accessibility.AccessibilityNodeInfo;
  *  - dispatchGesture() taps at the cursor position and live click-and-drag strokes
  *  - performGlobalAction() for Back / Home / Recents
  *  - ACTION_SET_TEXT / ACTION_IME_ENTER for text keys sent from the TV (QWERTY keyboard)
- * Enabled once via ADB (settings put secure enabled_accessibility_services ...).
+ * Enabled by the user in Android Settings > Accessibility > LeanMirror (no ADB needed);
+ * mirroring itself works without it, only remote control requires it.
  */
 public class ControlAccessibilityService extends AccessibilityService {
     /** Duration of one continued stroke segment while dragging (ms). */
     private static final long DRAG_SEGMENT_MS = 24L;
 
     private static volatile ControlAccessibilityService instance;
+
+    /** True when the user enabled LeanMirror in Settings > Accessibility (normal user flow). */
+    public static boolean isEnabled(Context context) {
+        if (instance != null) return true;
+        try {
+            ComponentName cn = new ComponentName(context, ControlAccessibilityService.class);
+            String enabled = Settings.Secure.getString(context.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null) return false;
+            String full = cn.flattenToString();
+            String shortName = cn.flattenToShortString();
+            for (String part : enabled.split(":")) {
+                String s = part.trim();
+                if (s.equalsIgnoreCase(full) || s.equalsIgnoreCase(shortName)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
     private volatile Handler mainHandler;
 
     // ---- drag state: main thread only ----

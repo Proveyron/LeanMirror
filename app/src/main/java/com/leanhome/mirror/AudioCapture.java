@@ -15,36 +15,25 @@ import android.media.AudioTimestamp;
 import android.media.projection.MediaProjection;
 import android.os.Build;
 
-import java.io.BufferedInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Captures the phone's internal media audio and streams raw 48 kHz stereo PCM16 to the TV.
+ * Captures the phone's internal media audio with Android's standard MediaProjection
+ * AudioPlaybackCapture (the user just accepts the normal screen-capture + audio permission
+ * prompts) and streams raw 48 kHz stereo PCM16 to the TV. No ADB helper, shell daemon or
+ * developer-options permission is needed.
  *
- * Preferred path: the LeanMirror audio helper running on the phone as the ADB shell user
- * (daemon on 127.0.0.1:47990). It registers a loopback-only AudioPolicy, so the
- * matched media audio is routed to the capture and NOT to the phone speaker: sound only comes out
- * of the TV. The loopback mix taps the players' PCM before the stream volume is applied, so the
- * captured level is always full regardless of the phone's media volume: the app NEVER modifies
- * the phone volume (it stays exactly as the user left it, and changing it while casting has no
- * effect on the TV audio).
- *
- * Fallback path (helper not running): MediaProjection AudioPlaybackCapture. Both paths are
- * captured before stream volume is applied, so in BOTH cases the app mutes the phone's media
- * stream (ADJUST_MUTE, a separate mute flag: the volume steps the user set are never written or
- * changed) and re-mutes if the user presses volume keys while casting, so sound only comes out of
- * the TV. The previous mute state is restored on stop/disconnect.
+ * AudioPlaybackCapture captures before stream volume is applied, so the app mutes the phone's
+ * media stream (ADJUST_MUTE: a separate mute flag, never a volume write) for the whole session
+ * and restores the previous mute state on stop. The user's volume steps are never changed, and
+ * changing phone volume while casting does not affect TV loudness.
  */
 public final class AudioCapture {
     private static final int SAMPLE_RATE = MirrorProto.SAMPLE_RATE;
     private static final int CHUNK_FRAMES = SAMPLE_RATE / 200; // 5 ms = 240 frames (lower capture latency)
-    public static final int HELPER_PORT = 47990;
 
     public interface Listener {
         void onAudioStatus(String message);
@@ -63,7 +52,6 @@ public final class AudioCapture {
     private volatile boolean running = false;
     private volatile boolean failed = false;
     private AudioRecord record;
-    private volatile Socket helperSocket;
     private Thread thread;
 
     private AudioManager audioManager;
@@ -96,13 +84,6 @@ public final class AudioCapture {
 
     public void stop() {
         running = false;
-        Socket hs = helperSocket;
-        if (hs != null) {
-            try {
-                hs.close(); // unblocks the helper read immediately and ends the loopback session
-            } catch (Throwable ignored) {
-            }
-        }
         AudioRecord r = record;
         if (r != null) {
             try {
@@ -148,8 +129,8 @@ public final class AudioCapture {
 
     /**
      * Mutes only the STREAM_MUSIC mute flag while casting. The volume index is never modified
-     * (ADJUST_MUTE keeps the user's volume steps intact), and both loopback capture paths tap
-     * audio before stream volume/mute, so TV loudness is unaffected. A receiver re-mutes if the
+     * (ADJUST_MUTE keeps the user's volume steps intact), and AudioPlaybackCapture taps audio
+     * before stream volume/mute, so TV loudness is unaffected. A receiver re-mutes if the
      * user unmutes/changes the phone volume during the cast; the original mute state is restored
      * when the cast ends.
      */
@@ -237,21 +218,11 @@ public final class AudioCapture {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Helper (loopback) first; fall back to MediaProjection capture when absent. Phone media is
-    // muted for the whole session (both modes capture pre-volume, so TV audio stays full level).
+    // MediaProjection AudioPlaybackCapture (pre-volume; phone speaker stays muted by mutePhoneMedia)
     // ---------------------------------------------------------------------------------------------
     private void captureLoop() {
         mutePhoneMedia();
         try {
-            Socket helper = connectHelper();
-            if (helper != null) {
-                boolean fallback = runHelperMode(helper);
-                if (!fallback) {
-                    running = false;
-                    return;
-                }
-                if (!running || failed) return;
-            }
             runProjectionMode();
         } catch (Throwable t) {
             if (running && !failed) {
@@ -264,93 +235,6 @@ public final class AudioCapture {
         }
     }
 
-    private Socket connectHelper() {
-        Socket s = null;
-        try {
-            s = new Socket();
-            s.connect(new InetSocketAddress("127.0.0.1", HELPER_PORT), 300);
-            s.setTcpNoDelay(true);
-            s.setReceiveBufferSize(32 * 1024);
-            s.getOutputStream().write(1); // hello: start loopback capture session
-            s.getOutputStream().flush();
-            helperSocket = s;
-            return s;
-        } catch (Throwable t) {
-            if (s != null) {
-                try {
-                    s.close();
-                } catch (Throwable ignored) {
-                }
-            }
-            return null;
-        }
-    }
-
-    /** Returns true if the helper session ended and we should fall back to projection capture. */
-    private boolean runHelperMode(Socket helper) {
-        mode = "helper";
-        boolean fallback = false;
-        try {
-            // First policy registration + AudioRecord start can be slower on some OEMs (Samsung).
-            helper.setSoTimeout(3000);
-            DataInputStream in = new DataInputStream(new BufferedInputStream(helper.getInputStream(), 64 * 1024));
-            int ack = in.read();
-            if (ack != 6) throw new IOException("helper handshake failed ack=" + ack);
-            helper.setSoTimeout(0);
-            // The helper has registered the loopback policy (and the media mute guard is active):
-            // the phone speaker is silent. The phone's media volume value is left untouched.
-            if (listener != null) listener.onAudioStatus("audio helper (phone muted)");
-            byte[] hdr = new byte[12];
-            byte[] pcm = new byte[CHUNK_FRAMES * 4];
-            while (running) {
-                in.readFully(hdr);
-                long ptsUs = ((long) (hdr[0] & 0xFF) << 56) | ((long) (hdr[1] & 0xFF) << 48)
-                        | ((long) (hdr[2] & 0xFF) << 40) | ((long) (hdr[3] & 0xFF) << 32)
-                        | ((long) (hdr[4] & 0xFF) << 24) | ((long) (hdr[5] & 0xFF) << 16)
-                        | ((long) (hdr[6] & 0xFF) << 8) | (long) (hdr[7] & 0xFF);
-                int frames = ((hdr[8] & 0xFF) << 24) | ((hdr[9] & 0xFF) << 16) | ((hdr[10] & 0xFF) << 8) | (hdr[11] & 0xFF);
-                if (frames <= 0 || frames > SAMPLE_RATE * 2) {
-                    throw new IOException("bad helper chunk frames=" + frames);
-                }
-                int bytes = frames * 4;
-                if (pcm.length != bytes) pcm = new byte[bytes];
-                in.readFully(pcm);
-                framesCaptured += frames;
-                synchronized (sendLock) {
-                    try {
-                        out.write(hdr);
-                        out.write(pcm);
-                        out.flush();
-                    } catch (IOException e) {
-                        if (!failed) {
-                            failed = true;
-                            if (listener != null) listener.onAudioError(ctx.getString(R.string.err_connection_lost));
-                        }
-                        break;
-                    }
-                }
-            }
-        } catch (IOException e) {
-            if (running && !failed) {
-                fallback = true;
-            }
-        } catch (Throwable t) {
-            if (running && !failed) {
-                fallback = true;
-            }
-        } finally {
-            if (helperSocket == helper) helperSocket = null;
-            try {
-                helper.close();
-            } catch (Throwable ignored) {
-            }
-        }
-        return fallback;
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // Fallback: AudioPlaybackCapture (pre-volume; phone speaker stays muted by mutePhoneMedia)
-    // ---------------------------------------------------------------------------------------------
     @SuppressLint("MissingPermission")
     private void runProjectionMode() {
         AudioRecord rec = null;

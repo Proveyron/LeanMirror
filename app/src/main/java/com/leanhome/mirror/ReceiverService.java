@@ -54,7 +54,6 @@ public final class ReceiverService extends Service {
     private SharedPreferences prefs;
     private volatile MirrorGlRenderer glRenderer;
     private MirrorServer server;
-    private TvWifi tvWifi;
     private volatile boolean streaming = false;
     private volatile int videoW = 0, videoH = 0;
     private volatile int scaleMode = SCALE_FILL;
@@ -118,11 +117,6 @@ public final class ReceiverService extends Service {
         } catch (Throwable ignored) {
         }
         startForegroundCompat();
-        try {
-            tvWifi = new TvWifi(this);
-        } catch (Throwable t) {
-        }
-
         glRenderer = new MirrorGlRenderer(new MirrorGlRenderer.Listener() {
             @Override
             public void onInputSurface(Surface decoderSurface) {
@@ -168,21 +162,9 @@ public final class ReceiverService extends Service {
                 return r != null ? r.recreateInputSurface(width, height) : null;
             }
 
-            @Override
-            public void onWifiRequest(String ssid, String pass, int timeoutSec) {
-                TvWifi w = tvWifi;
-                if (w != null) w.requestHotspot(ssid, pass, timeoutSec);
-            }
-
-            @Override
-            public void onWifiHome() {
-                TvWifi w = tvWifi;
-                if (w != null) w.requestHome();
-            }
         });
         server.start();
         applyScale();
-        mainHandler.postDelayed(wifiMonitor, 10000L);
     }
 
     @Override
@@ -193,8 +175,6 @@ public final class ReceiverService extends Service {
     @Override
     public void onDestroy() {
         releaseWifiLock();
-        mainHandler.removeCallbacks(wifiMonitor);
-        tvWifi = null;
         if (instance == this) instance = null;
         MirrorGlRenderer r = glRenderer;
         glRenderer = null;
@@ -369,21 +349,6 @@ public final class ReceiverService extends Service {
             }
         }
     }
-
-    /** Every 10 s: if the phone hotspot we joined vanished, return the TV to its home Wi-Fi. */
-    private final Runnable wifiMonitor = new Runnable() {
-        @Override
-        public void run() {
-            TvWifi w = tvWifi;
-            if (w != null) {
-                try {
-                    w.monitor();
-                } catch (Throwable ignored) {
-                }
-            }
-            mainHandler.postDelayed(this, 10000L);
-        }
-    };
 
     private void bringReceiverToFront() {
         try {

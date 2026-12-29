@@ -30,9 +30,6 @@ public final class MirrorServer {
         void onMirrorVideoSize(int width, int height);
         /** Phone asked for a scale mode in its handshake. */
         void onMirrorScaleMode(int mode);
-        /** Phone asked the TV to join its hotspot (phone router mode) or go back home. */
-        void onWifiRequest(String ssid, String pass, int timeoutSec);
-        void onWifiHome();
         /** Called on the codec thread for every new video config; return a fresh decoder Surface. */
         Surface onMirrorVideoConfig(int width, int height);
     }
@@ -74,26 +71,6 @@ public final class MirrorServer {
             @Override
             public void onScaleRequested(int mode) {
                 notifyScale(mode);
-            }
-
-            @Override
-            public void onWifiRequest(final String ssid, final String pass, final int timeoutSec) {
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (listener != null) listener.onWifiRequest(ssid, pass, timeoutSec);
-                    }
-                });
-            }
-
-            @Override
-            public void onWifiHome() {
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (listener != null) listener.onWifiHome();
-                    }
-                });
             }
         });
         this.audioPlayer = new MirrorAudioPlayer(new MirrorAudioPlayer.Listener() {

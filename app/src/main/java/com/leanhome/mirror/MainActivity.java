@@ -25,6 +25,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -139,13 +140,9 @@ public class MainActivity extends Activity {
     private final List<String> deviceLabels = new ArrayList<>();
     private final Map<String, String> deviceHosts = new LinkedHashMap<>(); // label -> host
     private final Map<String, Long> deviceLastSeen = new HashMap<>();
-    private Switch hotspotSwitch;
-    private TextView hotspotStatusView;
-    private boolean updatingHotspotSwitch = false;
-    private boolean hotspotBusy = false;
-    private boolean hotspotKeepAliveActive = false;
     private ArrayAdapter<String> deviceAdapter;
     private String selectedHost = null;
+    private TextView a11yStatusView;
 
     private int bitrateIdx = DEFAULT_BITRATE_INDEX;
     private boolean pendingStart = false;
@@ -331,7 +328,7 @@ public class MainActivity extends Activity {
             mainHandler.post(statusPoller);
             triggerDiscoveryNow();
             updateRunningUi();
-            refreshHotspotUi();
+            refreshAccessibilityUi();
         }
         maybeAutoCheckUpdates();
     }
@@ -487,7 +484,6 @@ public class MainActivity extends Activity {
             if (tvInfoPhonePane != null) tvInfoPhonePane.setVisibility(phone ? View.GONE : View.VISIBLE);
             if (phone) {
                 triggerDiscoveryNow();
-                refreshHotspotUi();
             }
         }
         updateTabStyles();
@@ -954,45 +950,40 @@ public class MainActivity extends Activity {
         ipLp.bottomMargin = dp(4);
         root.addView(ipEdit, ipLp);
 
-        // ---- 5G router (phone hotspot: shares 5G internet + LAN for the mirror stream) ----
-        root.addView(microLabel(R.string.hotspot_section));
-        LinearLayout hotspotCard = card();
-        LinearLayout hsRow = new LinearLayout(this);
-        hsRow.setOrientation(LinearLayout.HORIZONTAL);
-        hsRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout hsText = new LinearLayout(this);
-        hsText.setOrientation(LinearLayout.VERTICAL);
-        TextView hsTitle = new TextView(this);
-        hsTitle.setText(R.string.hotspot_title);
-        hsTitle.setTextColor(0xFFEAF1FA);
-        hsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        hsText.addView(hsTitle);
-        TextView hsSub = new TextView(this);
-        hsSub.setText(R.string.hotspot_sub);
-        hsSub.setTextColor(0xFF7F96B3);
-        hsSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        hsSub.setPadding(0, dp(2), 0, 0);
-        hsText.addView(hsSub);
-        hsRow.addView(hsText, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        hotspotSwitch = styledSwitch(new Switch(this));
-        hsRow.addView(hotspotSwitch);
-        hotspotCard.addView(hsRow);
-        hotspotStatusView = new TextView(this);
-        hotspotStatusView.setText(R.string.hotspot_status_off);
-        hotspotStatusView.setTextColor(0xFF9FB6D2);
-        hotspotStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        hotspotStatusView.setLineSpacing(0, 1.15f);
-        hotspotStatusView.setPadding(0, dp(8), 0, 0);
-        hotspotCard.addView(hotspotStatusView);
-        hotspotSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+        // ---- Remote control by the TV (optional, enabled by the user in Android Settings) ----
+        root.addView(microLabel(R.string.a11y_section));
+        LinearLayout a11yCard = card();
+        TextView a11yDesc = new TextView(this);
+        a11yDesc.setText(R.string.a11y_desc);
+        a11yDesc.setTextColor(0xFF9FB6D2);
+        a11yDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        a11yDesc.setLineSpacing(0, 1.15f);
+        a11yCard.addView(a11yDesc);
+        a11yStatusView = new TextView(this);
+        a11yStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        a11yStatusView.setPadding(0, dp(8), 0, 0);
+        a11yCard.addView(a11yStatusView);
+        TextView a11yBtn = new TextView(this);
+        a11yBtn.setText(R.string.a11y_open_settings);
+        a11yBtn.setTextColor(0xFFEAF1FA);
+        a11yBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        a11yBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        a11yBtn.setGravity(Gravity.CENTER);
+        a11yBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        a11yBtn.setBackground(rounded(0xFF18324F, 10, 0x22FFFFFF));
+        a11yBtn.setClickable(true);
+        a11yBtn.setFocusable(true);
+        a11yBtn.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                if (updatingHotspotSwitch) return;
-                onHotspotSwitchChanged(isChecked);
+            public void onClick(View v) {
+                openAccessibilitySettings();
             }
         });
-        root.addView(hotspotCard);
+        LinearLayout.LayoutParams a11yLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        a11yLp.topMargin = dp(10);
+        a11yCard.addView(a11yBtn, a11yLp);
+        root.addView(a11yCard);
 
         // ---- Transmission ----
         root.addView(microLabel(R.string.label_cast));
@@ -1240,6 +1231,27 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {
         }
         if (appAdapter != null) appAdapter.notifyDataSetChanged();
+    }
+
+    private void refreshAccessibilityUi() {
+        if (a11yStatusView == null) return;
+        boolean on = ControlAccessibilityService.isEnabled(this);
+        a11yStatusView.setText(on ? R.string.a11y_status_on : R.string.a11y_status_off);
+        a11yStatusView.setTextColor(on ? 0xFF6EE7A8 : 0xFFF5B85B);
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private LinearLayout card() {
@@ -1621,230 +1633,6 @@ public class MainActivity extends Activity {
             if (statusView != null) statusView.setText(localStatus);
         }
         wasRunning = running;
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // Phone 5G router (hotspot) control
-    // ---------------------------------------------------------------------------------------------
-    private void setHotspotUi(boolean on, HotspotClient.Status st, boolean helperOk) {
-        updatingHotspotSwitch = true;
-        if (hotspotSwitch != null) hotspotSwitch.setChecked(on);
-        updatingHotspotSwitch = false;
-        hotspotKeepAliveActive = on;
-        mainHandler.removeCallbacks(hotspotKeepAlive);
-        if (on) mainHandler.postDelayed(hotspotKeepAlive, 240000L);
-        if (hotspotStatusView == null) return;
-        if (!helperOk) {
-            hotspotStatusView.setText(R.string.hotspot_needs_helper);
-            hotspotStatusView.setTextColor(0xFFF5B85B);
-        } else if (on && st != null) {
-            if (st.ssid != null && st.pass != null && !st.pass.isEmpty()) {
-                hotspotStatusView.setText(getString(R.string.hotspot_status_on_format, st.ssid, st.pass));
-            } else if (st.ssid != null) {
-                hotspotStatusView.setText(getString(R.string.hotspot_status_on_nopass_format, st.ssid));
-            } else {
-                hotspotStatusView.setText(R.string.hotspot_status_on);
-            }
-            hotspotStatusView.setTextColor(0xFF6EE7A8);
-        } else {
-            hotspotStatusView.setText(R.string.hotspot_status_off);
-            hotspotStatusView.setTextColor(0xFF9FB6D2);
-        }
-    }
-
-    /** Queries the helper for the real hotspot state (also picks up hotspot toggled outside the app). */
-    private void refreshHotspotUi() {
-        if (isTv || hotspotStatusView == null || hotspotBusy) return;
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final HotspotClient.Status st = HotspotClient.status(4500);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (isTv || hotspotBusy) return;
-                        if (st.error != null) setHotspotUi(false, null, false);
-                        else setHotspotUi(st.on, st, true);
-                    }
-                });
-            }
-        }, "LeanMirrorHotspotRefresh");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private void onHotspotSwitchChanged(boolean on) {
-        if (isTv || hotspotBusy) return;
-        if (!on) {
-            turnHotspotOff();
-            return;
-        }
-        hotspotBusy = true;
-        if (hotspotStatusView != null) {
-            hotspotStatusView.setText(R.string.hotspot_starting);
-            hotspotStatusView.setTextColor(0xFF9FB6D2);
-        }
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                HotspotClient.Status pre = HotspotClient.status(4500);
-                if (pre.error != null || !pre.usable()) {
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            hotspotBusy = false;
-                            setHotspotUi(false, null, false);
-                            Toast.makeText(MainActivity.this, R.string.hotspot_needs_helper, Toast.LENGTH_LONG).show();
-                        }
-                    });
-                    return;
-                }
-                // Tell reachable TVs to join this hotspot BEFORE enabling it; the TV retries until
-                // the hotspot appears (works even if enabling it drops the phone's own Wi-Fi).
-                final int notified = notifyTvsWifi(pre.ssid, pre.pass == null ? "" : pre.pass, 90);
-                final HotspotClient.Status st = HotspotClient.enable(900, 16000);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        hotspotBusy = false;
-                        if (st.error != null || !st.on) {
-                            setHotspotUi(false, null, true);
-                            if (hotspotStatusView != null) {
-                                hotspotStatusView.setText(R.string.hotspot_error);
-                                hotspotStatusView.setTextColor(0xFFF87171);
-                            }
-                            Toast.makeText(MainActivity.this, R.string.hotspot_error, Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        setHotspotUi(true, st, true);
-                        if (notified > 0) {
-                            Toast.makeText(MainActivity.this, R.string.hotspot_tv_switching, Toast.LENGTH_LONG).show();
-                        }
-                        triggerDiscoveryNow();
-                        mainHandler.postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                triggerDiscoveryNow();
-                            }
-                        }, 6000L);
-                    }
-                });
-            }
-        }, "LeanMirrorHotspotOn");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private void turnHotspotOff() {
-        hotspotBusy = true;
-        hotspotKeepAliveActive = false;
-        mainHandler.removeCallbacks(hotspotKeepAlive);
-        if (hotspotStatusView != null) {
-            hotspotStatusView.setText(R.string.hotspot_stopping);
-            hotspotStatusView.setTextColor(0xFF9FB6D2);
-        }
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                // Send TVs back to their home Wi-Fi while the hotspot is still up.
-                notifyTvsWifiHome();
-                final HotspotClient.Status st = HotspotClient.disable(8000);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        hotspotBusy = false;
-                        setHotspotUi(false, null, st.error == null);
-                        triggerDiscoveryNow();
-                    }
-                });
-            }
-        }, "LeanMirrorHotspotOff");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    /** Keeps the hotspot alive while the switch is on; auto-off after 15 min if the app dies. */
-    private final Runnable hotspotKeepAlive = new Runnable() {
-        @Override
-        public void run() {
-            if (isTv || !hotspotKeepAliveActive) return;
-            Thread t = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    final HotspotClient.Status st = HotspotClient.keepAlive(900);
-                    if (!hotspotKeepAliveActive) return;
-                    if (st.error != null || !st.on) {
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (!hotspotBusy) setHotspotUi(false, null, st.error == null);
-                            }
-                        });
-                        return;
-                    }
-                    mainHandler.postDelayed(hotspotKeepAlive, 240000L);
-                }
-            }, "LeanMirrorHotspotKeepAlive");
-            t.setDaemon(true);
-            t.start();
-        }
-    };
-
-    private List<String> tvHostsForNotify() {
-        List<String> hosts = new ArrayList<>();
-        try {
-            if (selectedHost != null && !selectedHost.isEmpty()) hosts.add(selectedHost);
-            for (String h : deviceHosts.values()) {
-                if (!hosts.contains(h)) hosts.add(h);
-            }
-            String last = prefs.getString("last_host", "");
-            if (!last.isEmpty() && !hosts.contains(last)) hosts.add(last);
-        } catch (Throwable ignored) {
-        }
-        return hosts;
-    }
-
-    /** Asks reachable TVs to join the phone hotspot (they retry until it appears). Returns count. */
-    private int notifyTvsWifi(String ssid, String pass, int timeoutSec) {
-        int ok = 0;
-        for (String h : tvHostsForNotify()) {
-            String path = "/wifi?ssid=" + urlEnc(ssid) + "&pass=" + urlEnc(pass) + "&timeout=" + timeoutSec;
-            if (httpGet(h, path, 1300)) ok++;
-        }
-        return ok;
-    }
-
-    private void notifyTvsWifiHome() {
-        for (String h : tvHostsForNotify()) {
-            httpGet(h, "/wifi?home=1", 900);
-        }
-    }
-
-    private static String urlEnc(String v) {
-        try {
-            return java.net.URLEncoder.encode(v == null ? "" : v, "UTF-8");
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private static boolean httpGet(String host, String path, int timeoutMs) {
-        java.net.HttpURLConnection c = null;
-        try {
-            java.net.URL u = new java.net.URL("http://" + host + ":" + MirrorProto.HTTP_PORT + path);
-            c = (java.net.HttpURLConnection) u.openConnection();
-            c.setConnectTimeout(timeoutMs);
-            c.setReadTimeout(timeoutMs);
-            int code = c.getResponseCode();
-            return code >= 200 && code < 300;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            try {
-                if (c != null) c.disconnect();
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     // =============================================================================================

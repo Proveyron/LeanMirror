@@ -20,7 +20,6 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.view.Display;
 import android.view.KeyEvent;
 import android.view.WindowManager;
@@ -74,8 +73,6 @@ public final class MirrorService extends Service {
     private volatile boolean errorReported = false;
     private PowerManager.WakeLock screenWakeLock;
     private WifiManager.WifiLock wifiLock;
-    private int savedScreenOffTimeout = -1;
-    private boolean screenTimeoutSaved = false;
     // Invisible remote cursor, normalized [0..1] on the phone display. The TV draws the
     // cursor locally; nothing is drawn over the phone screen. Taps are injected here.
     private volatile float cursorU = 0.5f, cursorV = 0.5f;
@@ -548,7 +545,7 @@ public final class MirrorService extends Service {
         }
     }
 
-    /** Keeps the phone screen awake while mirroring so capture never falls back to the lock/AOD screen. */
+    /** Keeps the phone screen awake while mirroring (normal WAKE_LOCK permission only). */
     private void keepScreenAwake() {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -560,14 +557,6 @@ public final class MirrorService extends Service {
             }
         } catch (Throwable t) {
         }
-        try {
-            if (!screenTimeoutSaved) {
-                savedScreenOffTimeout = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, 30000);
-                screenTimeoutSaved = true;
-                Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, 1800000);
-            }
-        } catch (Throwable t) {
-        }
     }
 
     private void releaseScreenAwake() {
@@ -576,13 +565,6 @@ public final class MirrorService extends Service {
         if (wl != null) {
             try {
                 if (wl.isHeld()) wl.release();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (screenTimeoutSaved) {
-            screenTimeoutSaved = false;
-            try {
-                Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, savedScreenOffTimeout);
             } catch (Throwable ignored) {
             }
         }

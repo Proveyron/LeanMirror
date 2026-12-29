@@ -72,18 +72,6 @@
     <string name="toast_mirroring_started">Mirroring started</string>
 
     <!-- 5G router (phone hotspot) -->
-    <string name="hotspot_section">5G router</string>
-    <string name="hotspot_title">Phone Wi-Fi router</string>
-    <string name="hotspot_sub">Shares 5G and puts the TV on the phone Wi-Fi</string>
-    <string name="hotspot_status_off">Off \u00b7 TV stays on the current Wi-Fi</string>
-    <string name="hotspot_status_on">On \u00b7 connect the TV to the phone Wi-Fi</string>
-    <string name="hotspot_status_on_format">On \u00b7 network %1$s \u00b7 password %2$s</string>
-    <string name="hotspot_status_on_nopass_format">On \u00b7 network %1$s</string>
-    <string name="hotspot_starting">Starting the router\u2026</string>
-    <string name="hotspot_stopping">Stopping the router\u2026</string>
-    <string name="hotspot_needs_helper">Helper inactive \u2014 run scripts\\phone-audio-helper.bat on the PC</string>
-    <string name="hotspot_error">Could not start the router</string>
-    <string name="hotspot_tv_switching">Router on \u00b7 TV switching to the phone Wi-Fi\u2026</string>
 
     <!-- Placeholder: Receive tab on the phone -->
     <string name="tv_tab_title">Receive mode</string>
@@ -142,4 +130,10 @@
     <string name="update_up_to_date">You are on version %1$s, the latest.</string>
     <string name="update_check_failed">Could not check for updates: %1$s</string>
     <string name="update_check">Check for updates</string>
+
+    <string name="a11y_section">TV remote control (optional)</string>
+    <string name="a11y_desc">To use the TV remote, air mouse or keyboard on the phone, enable LeanMirror in Android Settings &gt; Accessibility. Mirroring works without it.</string>
+    <string name="a11y_status_on">Enabled \u2014 the TV remote can control the phone.</string>
+    <string name="a11y_status_off">Disabled \u2014 enable LeanMirror accessibility in Settings.</string>
+    <string name="a11y_open_settings">Open Accessibility</string>
 </resources>
