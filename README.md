@@ -1,5 +1,64 @@
 # LeanMirror 3.0 — one universal APK for TV and phone
 
+**LeanMirror mirrors your Android phone's screen and audio to an Android TV box over your local
+Wi-Fi — low-latency 1080p60, no Miracast, no dongle and no internet connection required for
+streaming.** One APK runs on both ends: on the TV box it keeps an always-on receiver in the
+background, and on the phone it captures the screen and audio and lets the TV remote, air mouse or
+keyboard control the phone.
+
+## Download & quick start (new users)
+
+**Requirements:** Android 9 (API 28) or newer on both the TV box and the phone, and both devices on
+the same Wi-Fi/LAN (or on the phone's own 5G hotspot — see
+[5G router mode](#phone-5g-router-mode-hotspot--lan-streaming)). Tested on an H96 Max X3 TV box
+(Android 9) and a POCO phone (Android 17).
+
+1. Download **`LeanMirror-3.0-universal.apk`** from the
+   [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) (also in `dist\`).
+2. Install the **same APK on the TV box** (allow "install unknown apps" for your file manager or
+   browser if asked) and open LeanMirror once. The receiver service then stays running in the
+   background and also starts on boot and after updates.
+3. Install the APK on the **phone** and connect both devices to the same Wi-Fi.
+4. Open **LeanMirror** on the phone → **Transmitir** tab → pick the TV (or type its IP) → tap
+   **Iniciar espelhamento** and accept Android's screen-capture prompt.
+5. The TV opens the **Receber** screen automatically. Rotate the phone freely: portrait is always
+   shown whole, landscape fills the TV (Fill 16:9) or fits with bars.
+
+While casting, the TV remote, air mouse or keyboard controls the phone: D-pad or pointer moves the
+cursor, OK/left click taps or confirms, hold OK/left click while moving drags, Back/Home/volume/media
+keys work, and printable keys type into the focused field. See
+[Remote control details](#mousekeyboard-style-remote-while-casting-tv-tab-streaming).
+
+**What you get**
+
+- Low-latency **1080p60** H.264 mirroring over Wi-Fi, VBR bitrate 8–50 Mbps.
+- **Movie mode** (default): audio-clock-synced playback for videos; **Game mode**: lowest
+  glass-to-glass latency.
+- **Audio on the TV** (48 kHz stereo). With the optional helper daemon the phone speaker is muted
+  while casting and the phone's media volume is never changed — change it freely while casting.
+- **TV remote / air-mouse / keyboard control**: taps, click-and-drag and QWERTY text input.
+- **Always-on TV receiver**: starts on boot/update and opens automatically when the phone connects.
+- **5G router mode**: share the phone's 5G as a hotspot and stream over that same network.
+- **Quick Settings tile** on the phone to start casting without opening the app.
+- English and Português (Brasil) UI, no ads and no telemetry/logging.
+
+**Optional phone extras (one-time ADB setup):** the TV-only audio (muted phone speaker), remote
+control (accessibility service) and 5G router mode use a small helper/grants installed over ADB with
+Wireless debugging. With the phone connected over ADB, run from the repository root:
+
+```bat
+scripts\setup-phone.bat <PHONE_SERIAL>        :: install APK + permissions + accessibility + helper daemon
+scripts\phone-audio-helper.bat <PHONE_SERIAL> :: helper daemon only (re-run after phone reboot)
+```
+
+The release also attaches `LeanMirrorAudioHelper.jar` (also in `dist\`) and
+`setup-phone.bat` pushes it automatically. Without the helper the app still mirrors audio through
+Android's `AudioPlaybackCapture` fallback: the phone speaker keeps playing and apps that block
+capture stay silent. Remote control requires the accessibility service. TV-side 5G router mode
+needs the two location permissions listed in [Phone 5G router mode](#phone-5g-router-mode-hotspot--lan-streaming).
+
+## What's in the app
+
 The **same APK** (`dist\LeanMirror-3.0-universal.apk`, package `com.leanhome.mirror`) is installed on
 the H96 Max X3 TV box and on the POCO phone. Inside the app, functions are split into two tabs:
 
