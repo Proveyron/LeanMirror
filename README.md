@@ -1,4 +1,4 @@
-# LeanMirror 3.0.4 — um APK universal para TV e celular
+# LeanMirror 3.0.5 — um APK universal para TV e celular
 
 **LeanMirror espelha a tela e o áudio do seu celular Android para uma TV box Android através de seu Wi-Fi local - 1080p60 de baixa latência, sem Miracast, sem dongle e sem necessidade de conexão com a Internet para streaming.** Um APK é executado em ambas as extremidades: na TV box ele mantém um receptor sempre ligado em segundo plano, e no celular ele captura a tela e o áudio e permite que o controle remoto da TV, o mouse aéreo ou o teclado controlem o celular.
 
@@ -8,7 +8,7 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente na TV box e no celular, ambos no mesmo Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.0.4-universal.apk`** do
+1. Baixe **`LeanMirror-3.0.5-universal.apk`** do
 [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
 2. Instale o **mesmo APK na TV box** (permita "instalar apps desconhecidos" para o seu gerenciador de arquivos ou
 navegador, se solicitado) e abra o LeanMirror uma vez. O serviço receptor permanece em execução em segundo plano e também inicia na inicialização e após as atualizações.
@@ -25,6 +25,8 @@ O controle remoto usa o serviço de acessibilidade padrão do Android. Ao celula
 2. Ative **LeanMirror** em Configurações do Android → Acessibilidade.
 
 Isso é tudo – sem ADB. O espelhamento e o áudio funcionam mesmo se você pular isso; apenas o controle remoto precisa disso. Durante a transmissão: D-pad ou ponteiro move o cursor, OK/clique esquerdo toca ou confirma, segure OK/clique esquerdo enquanto move e arrasta, as teclas Voltar/Home/volume/mídia funcionam e as teclas imprimíveis digitam no campo em foco.
+
+**Escala ao vivo durante a transmissão:** tocar em **Preencher / Ajustar / Esticar** na aba **Transmitir** do celular atualiza a TV na hora (via GET http://<tv>:8080/scale?m=N), sem desconectar. Na TV, aperte **MENU** no controle remoto durante a transmissão para alternar Preencher 16:9 → Ajustar → Esticar ao vivo; a escolha fica salva para a próxima sessão.
 
 ### Áudio na TV (celular silencioso)
 
@@ -117,7 +119,7 @@ completa abre a aba Receber automaticamente. Sair da tela do receptor encerra a 
 
 ```bat
 gradlew.bat assembleRelease:: -> app\build\outputs\apk\release\app-release.apk
-```Copie-o para ` dist\LeanMirror-3.0.4-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões de celular são necessários.
+```Copie-o para ` dist\LeanMirror-3.0.5-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões de celular são necessários.
 
 ## Notas
 

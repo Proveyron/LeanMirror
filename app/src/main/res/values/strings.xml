@@ -62,7 +62,7 @@
     <string name="scale_fill">Fill</string>
     <string name="scale_fit">Fit</string>
     <string name="scale_stretch">Stretch</string>
-    <string name="scale_hint">Landscape video: Fill crops the side bars for 16:9, Fit shows everything, Stretch fills the screen. Portrait video is always shown whole.</string>
+    <string name="scale_hint">Landscape video: Fill crops the side bars for 16:9, Fit shows everything, Stretch fills the screen. Portrait video is always shown whole. Changes apply live, even while casting (on the TV remote, press MENU to cycle).</string>
     <string name="scale_toast_format">Scaling: %1$s</string>
     <string name="start_button">Start mirroring</string>
     <string name="stop_button">Stop mirroring</string>

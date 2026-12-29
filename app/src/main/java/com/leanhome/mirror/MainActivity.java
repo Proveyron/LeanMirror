@@ -2345,6 +2345,12 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_VOLUME_MUTE:
                 if (event.getRepeatCount() == 0) adjustTvVolume(AudioManager.ADJUST_TOGGLE_MUTE);
                 return;
+            case KeyEvent.KEYCODE_MENU:
+                // Cycle the TV scaling live during the cast (Fill 16:9 -> Fit -> Stretch).
+                if (event.getRepeatCount() == 0) {
+                    onScaleChipClicked((scaleMode + 1) % 3);
+                }
+                return;
             case KeyEvent.KEYCODE_DEL:
                 // Backspace on the QWERTY side (key repeat deletes several characters).
                 server.sendControlText("\b");

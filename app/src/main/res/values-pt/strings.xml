@@ -62,7 +62,7 @@
     <string name="scale_fill">Preencher</string>
     <string name="scale_fit">Ajustar</string>
     <string name="scale_stretch">Esticar</string>
-    <string name="scale_hint">V\u00eddeo horizontal: Preencher corta as tarjas laterais para 16:9, Ajustar mostra tudo, Esticar preenche a tela. Na vertical o celular aparece sempre inteiro.</string>
+    <string name="scale_hint">V\u00eddeo horizontal: Preencher corta as tarjas laterais para 16:9, Ajustar mostra tudo, Esticar preenche a tela. Na vertical o celular aparece sempre inteiro. As mudan\u00e7as valem na hora, inclusive durante a transmiss\u00e3o (no controle da TV, aperte MENU para alternar).</string>
     <string name="scale_toast_format">Escala: %1$s</string>
     <string name="start_button">Iniciar espelhamento</string>
     <string name="stop_button">Parar espelhamento</string>
