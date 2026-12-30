@@ -36,6 +36,8 @@ import com.leanhome.mirror.tv.MirrorServer;
 public final class ReceiverService extends Service {
     private static final String CHANNEL_ID = "leanmirror_receiver";
     private static final int NOTIF_ID = 2010;
+    private static final String CHANNEL_CAST_ID = "leanmirror_cast";
+    private static final int NOTIF_CAST_ID = 2011;
 
     public static final int SCALE_FILL = 0;
     public static final int SCALE_FIT = 1;
@@ -176,6 +178,11 @@ public final class ReceiverService extends Service {
             @Override
             public void onMirrorScaleMode(int mode) {
                 setScaleMode(mode);
+            }
+
+            @Override
+            public void onMirrorCastRequested(String host) {
+                handleRemoteCastRequest(host);
             }
 
             @Override
@@ -379,6 +386,44 @@ public final class ReceiverService extends Service {
             i.putExtra(MainActivity.EXTRA_SHOW_RECEIVER, true);
             startActivity(i);
         } catch (Throwable t) {
+        }
+    }
+
+    /**
+     * Another LeanMirror instance asked this device to cast to {@code host} (drag-and-drop
+     * orchestration). Brings the app forward so the normal screen-capture consent prompt can be
+     * accepted, and posts a tappable notification as fallback when background activity starts
+     * are blocked by the OS.
+     */
+    private void handleRemoteCastRequest(final String host) {
+        if (host == null || host.trim().isEmpty()) return;
+        final String target = host.trim();
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26 && nm != null) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL_CAST_ID,
+                        getString(R.string.notif_cast_channel), NotificationManager.IMPORTANCE_HIGH);
+                ch.setShowBadge(true);
+                nm.createNotificationChannel(ch);
+            }
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            i.putExtra(MirrorProto.EXTRA_CAST_TO, target);
+            PendingIntent pi = PendingIntent.getActivity(this, 20, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b = new Notification.Builder(this, CHANNEL_CAST_ID)
+                    .setSmallIcon(R.drawable.ic_stat_mirror)
+                    .setContentTitle(getString(R.string.notif_cast_title))
+                    .setContentText(getString(R.string.notif_cast_text, target))
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setPriority(Notification.PRIORITY_HIGH);
+            if (nm != null) nm.notify(NOTIF_CAST_ID, b.build());
+            try {
+                startActivity(i);
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
         }
     }
 

@@ -1,4 +1,4 @@
-# LeanMirror 3.3.1 — um APK universal para TV, PC e celular
+# LeanMirror 3.3.2 — um APK universal para TV, PC e celular
 
 **LeanMirror espelha a tela e o áudio de qualquer dispositivo Android para outro pela rede Wi-Fi local — 1080p60 de baixa latência, sem Miracast, sem dongle e sem precisar de internet para transmitir.** O mesmo APK roda em todos os aparelhos: cada um mantém um receptor sempre ligado em segundo plano, aparece na lista de dispositivos online e pode transmitir para qualquer outro (celular → TV, celular → celular, TV → celular, PC → TV etc.).
 
@@ -8,9 +8,9 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente em todos os dispositivos, conectados à mesma rede Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.3.1-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`). Para Windows, baixe **`LeanMirror-3.3.0-windows-x64.zip`** na release `v3.3.0` (pasta autocontida com `LeanMirror.exe`; requer FFmpeg no `PATH`).
+1. Baixe **`LeanMirror-3.3.2-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`). Para Windows, baixe **`LeanMirror-3.3.1-windows-x64.zip`** na release `v3.3.2` (pasta autocontida com `LeanMirror.exe`; requer FFmpeg no `PATH`).
 2. Instale o **mesmo APK** em cada dispositivo que for participar (TV, celular, tablet ou PC Android) e abra o LeanMirror uma vez. O receptor fica ativo em segundo plano, inicia na inicialização do sistema e após atualizações — não é preciso deixar o app aberto para receber.
-3. Na página principal de qualquer aparelho, os dispositivos online aparecem como cartões com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele.
+3. Na página principal de qualquer aparelho, **todos os dispositivos online aparecem como cartões** (inclusive este aparelho, marcado com um ponto verde no canto) com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele. Ou **arraste um cartão sobre outro** para fazer o aparelho arrastado transmitir para o destino (ex.: arraste a TV box sobre o Windows e a TV transmite para o PC; arraste o Windows sobre o celular e o PC transmite para o celular) — tudo pela mesma interface, em qualquer instância.
 4. Aceite o pedido de captura de tela + áudio do Android. O dispositivo que recebe abre a transmissão em tela cheia automaticamente.
 5. Para parar, toque em **Parar** no cartão de status (ou use **Parar espelhamento** na notificação / bloco Configurações rápidas). Para encerrar quem está recebendo, saia do app (Home/Voltar).
 
@@ -44,10 +44,10 @@ O áudio é capturado com o `MediaProjection` + **AudioPlaybackCapture** padrão
 ## O que há no app
 
 - **Página única e responsiva** em todos os dispositivos — sem abas e sem diferença de layout entre TV, celular, tablet ou PC Android. Cabeçalho fixo com o nome do dispositivo/IP local e a engrenagem no canto superior direito.
-- **Dispositivos online:** grade de cartões com ícone (TV, celular, tablet ou desktop), nome, IP e modelo; atualização automática a cada poucos segundos e botão **Atualizar**. Toque em um cartão para transmitir para ele.
+- **Dispositivos online:** grade de cartões com ícone (TV, celular, tablet ou desktop), nome, IP e modelo; atualização automática a cada poucos segundos e botão **Atualizar**. O próprio aparelho sempre aparece na grade, com um **ponto verde** no canto do cartão. Toque em um cartão para transmitir para ele ou **arraste um cartão sobre outro** para fazer o aparelho arrastado transmitir ao destino (no controle remoto: segure OK para marcar a origem, mova até o destino e pressione OK). Além dos cartões, cada instância expõe `GET http://<ip>:8080/cast?host=<destino>` na porta 8080 para receber pedidos de transmissão remotos; em celulares/tablets Android 10+ o pedido abre uma notificação para confirmar a captura de tela.
 - **Receptor sempre ligado:** `ReceiverService` roda em primeiro plano em **todos** os dispositivos (iniciado ao abrir o app, na inicialização do Android e após atualizações), então qualquer aparelho pode receber mesmo com o app fechado.
 - **Recepção em tela cheia:** quando alguém transmite para este dispositivo, o LeanMirror abre a tela do receptor automaticamente e mostra o vídeo decodificado por GLES (GPU) com áudio **Opus 192 kbps decodificado para PCM estéreo 16-bit de 48 kHz**. Ao sair do app, a sessão é encerrada e o serviço continua escutando.
-- **Descoberta LAN:** resposta UDP inclui nome, modelo e tipo de aparelho; o LeanMirror ignora o próprio IP e mantém a lista atualizada.
+- **Descoberta LAN:** resposta UDP inclui nome, modelo e tipo de aparelho; cada instância mostra todos os aparelhos online, incluindo ela mesma, e mantém a lista atualizada.
 - Baixa latência **1080p60** com H.264 por Wi-Fi, taxa de bits VBR de 8–50 Mbps.
 - **Modo Filme** (padrão, sincroniza A/V com relógio de áudio) e **Modo jogo** (menor latência de vidro a vidro).
 - **Rotação:** corte fixo do VirtualDisplay evita falhas de redimensionamento; retrato aparece inteiro, paisagem usa Preencher 16:9 / Ajustar / Esticar.
@@ -73,7 +73,7 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 
 - Captura em paisagem: **2344x1080**; Preencher 16:9 mostra 1920x1080 nativo no centro 1:1; Ajustar mostra tudo; Esticar preenche a tela.
 - Captura em retrato: **880x1920**; sempre exibida inteira.
-- Escala ao vivo via HTTP na porta 8080 (`/scale?m=0|1|2`) e tecla **MENU** no controle de quem recebe.
+- Escala ao vivo via HTTP na porta 8080 (`/scale?m=0|1|2`), orquestração remota em `/cast?host=<ip>` e tecla **MENU** no controle de quem recebe.
 
 ### Rotação e qualidade
 
@@ -83,6 +83,13 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 - Áudio: captura 48 kHz estéreo PCM 16-bit bruto no aparelho, **Opus 192 kbps** (quadros de 20 ms, `MediaCodec` `audio/opus`), pacotes por UDP com **FEC 3+2** (`AudioFec`: até 2 pacotes perdidos por bloco de 3 dados + 2 paridades são reconstruídos sem retransmissão) e fallback automático para TCP 47812. O receptor usa `OMX.google.opus.decoder`/equivalente para decodificar para PCM 16-bit e alimenta o `AudioTrack` (mínimo do HAL ~42,75 ms; `PERFORMANCE_MODE_LOW_LATENCY`):
   - **Filme:** buffer do AudioTrack de 200 ms, prefill de 150 ms, alvo de jitter de 110 ms, espera de recuperação de 60 ms; sincronia A/V 1:1 pelo relógio de áudio.
   - **Jogo:** buffer de 100 ms, prefill de 85 ms, alvo de jitter de 45 ms, espera de recuperação de 35 ms; cadência de liberação acelera/desacelera até ±1,5% conforme o jitter buffer e um resampler linear (±2%) mantém o preenchimento do AudioTrack estável (compensação de relógio celular↔TV). Pacotes atrasados/perdidos viram fade do último quadro decodificado em vez de underrun do AudioTrack.
+
+### Orquestração entre aparelhos e correções 3.3.2
+
+- **Arrastar e soltar:** todos os cartões da grade são arrastáveis (toque/segurar e arrastar, ou segurar OK no controle remoto). Soltar o cartão de um aparelho sobre outro envia `GET /cast?host=<ip-destino>` à instância de origem; se a origem for o próprio aparelho, a transmissão começa localmente. No Android, o pedido remoto abre a tela de consentimento de captura (e uma notificação como alternativa quando o sistema bloqueia início de atividade em segundo plano).
+- **TV box / Android 9 (transmissão):** o VirtualDisplay agora desenha direto na superfície de entrada do encoder (sem a etapa GL intermediária) e aparelhos de TV capturam em **720p** (1280x720), o que mais que dobra a taxa de quadros prática nesses boxes (o espelhamento 1080p do SurfaceFlinger deles fica em ~8–10 fps). O áudio local do aparelho que transmite é **silenciado durante toda a transmissão** (inclusive só vídeo), sem alterar os passos de volume, e o estado mudo original é restaurado ao parar.
+- **Botão de engrenagem:** mesmo tamanho de caixa (38 dp) e de ícone do botão Atualizar, em todas as versões.
+- **Windows 3.3.1:** ícones vetoriais nos cartões e botões, contraste maior, ponto verde no cartão do próprio PC, seção **Áudio** na engrenagem para escolher o dispositivo de saída (recepção) e o dispositivo de captura do sistema (WASAPI loopback, transmissão), além de servidor HTTP `/cast` na porta 8080 e correção do ACK UDP de áudio (antes o receptor Windows não confirmava o UDP e o áudio caía sempre para TCP).
 
 ### Receptor sempre ligado e protocolo
 
@@ -110,7 +117,7 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 | `tv/MirrorVideoRenderer.java` | Decodificador, agendador de relógio de áudio, filas de alta/baixa latência e ressincronização por keyframe |
 | `tv/MirrorAudioPlayer.java` | Receptor UDP/TCP Opus, FEC, jitter buffer, ocultação por fade, AudioTrack PCM com compensação de relógio por resample e relógio de áudio para sincronia A/V |
 | `tv/MirrorServer.java` | Descoberta (nome/modelo/tipo), aceitação TCP, canal de controle assíncrono, fim de sessão |
-| `tv/SenderHttpServer.java` | Serve o APK instalado em `/LeanMirror.apk` e a escala ao vivo em `/scale?m=N` na porta 8080 |
+| `tv/SenderHttpServer.java` | Serve o APK instalado em `/LeanMirror.apk`, a escala ao vivo em `/scale?m=N` e pedidos remotos de transmissão em `/cast?host=<ip>` na porta 8080 |
 | `res/drawable/ic_settings.xml`, `ic_close.xml` | Ícones vetoriais da engrenagem e do fechar |
 | `res/values*/strings.xml` | Textos em inglês + pt-BR |
 | `windows/` | Build Windows do LeanMirror (PySide6 + FFmpeg + PyAV + Opus/UDP/FEC): mesma página única, descoberta LAN, transmissão de tela+áudio do PC e recepção de TV/celular; ver `windows/README.md` |
@@ -121,7 +128,7 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 gradlew.bat assembleRelease
 ```
 
-O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.3.1-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
+O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.3.2-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
 
 ## Notas
 

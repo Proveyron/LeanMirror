@@ -160,4 +160,12 @@
     <string name="local_ip_format">IP: %1$s</string>
     <string name="local_model_format">Model: %1$s</string>
     <string name="update_section">Updates</string>
+    <string name="device_this_one">this device</string>
+    <string name="toast_drag_hint">Hold OK / drag %1$s onto the destination device</string>
+    <string name="toast_cast_request_sent">Request sent: %1$s \u2192 %2$s</string>
+    <string name="toast_cast_request_failed">Could not reach %1$s</string>
+    <string name="toast_drag_same">Pick another device</string>
+    <string name="notif_cast_channel">Cast requests</string>
+    <string name="notif_cast_title">Cast request</string>
+    <string name="notif_cast_text">Tap to cast to %1$s</string>
 </resources>

@@ -29,14 +29,84 @@ def _log(*a):
 
 
 # =============================================================================================
+# Audio device discovery / selection (Windows WASAPI)
+# =============================================================================================
+def list_output_devices():
+    """Playback devices usable for received audio: [(name, index)] (WASAPI preferred)."""
+    if sd is None:
+        return []
+    try:
+        devs = sd.query_devices()
+        apis = sd.query_hostapis()
+        wasapi = None
+        for i, a in enumerate(apis):
+            if "wasapi" in (a.get("name") or "").lower():
+                wasapi = i
+                break
+        out = []
+        for i, d in enumerate(devs):
+            if d.get("max_output_channels", 0) <= 0:
+                continue
+            if wasapi is not None and d.get("hostapi") != wasapi:
+                continue
+            out.append((d.get("name") or ("Dispositivo %d" % i), i))
+        if not out and wasapi is not None:
+            for i, d in enumerate(devs):
+                if d.get("max_output_channels", 0) > 0:
+                    out.append((d.get("name") or ("Dispositivo %d" % i), i))
+        return out
+    except Exception:
+        return []
+
+
+def resolve_output_device(name):
+    """Index of the output device whose name matches, else None (system default)."""
+    if not name or sd is None:
+        return None
+    try:
+        devs = list_output_devices()
+        for dname, idx in devs:
+            if dname == name:
+                return idx
+        low = name.lower()
+        for dname, idx in devs:
+            if low in dname.lower() or dname.lower() in low:
+                return idx
+    except Exception:
+        pass
+    return None
+
+
+def list_loopback_devices():
+    """WASAPI loopback capture devices for system audio: [(name, index)]."""
+    try:
+        import pyaudiowpatch as pyaudio
+        pa = pyaudio.PyAudio()
+        try:
+            out = []
+            for d in pa.get_loopback_device_info_generator():
+                out.append((d.get("name") or ("Loopback %d" % d.get("index", 0)),
+                            int(d.get("index", 0))))
+            return out
+        finally:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
+    except Exception:
+        return []
+
+
+# =============================================================================================
 # SENDER: audio (WASAPI loopback -> Opus 192 kbps -> UDP/FEC, TCP fallback)
 # =============================================================================================
 class AudioSender:
-    def __init__(self, host, low_latency, on_error=None, on_status=None):
+    def __init__(self, host, low_latency, on_error=None, on_status=None, loopback_device=None):
         self.host = host
         self.low_latency = low_latency
         self.on_error = on_error
         self.on_status = on_status
+        self.loopback_device = loopback_device  # loopback device name; None = system default
         self.running = False
         self.thread = None
         self.ack_thread = None
@@ -229,10 +299,22 @@ class AudioSender:
     def _open_loopback(self):
         import pyaudiowpatch as pyaudio
         pa = pyaudio.PyAudio()
-        try:
-            dev = pa.get_default_wasapi_loopback()
-        except Exception:
-            dev = None
+        dev = None
+        want = self.loopback_device
+        if want:
+            try:
+                for d in pa.get_loopback_device_info_generator():
+                    name = d.get("name") or ""
+                    if name == want or want.lower() in name.lower():
+                        dev = d
+                        break
+            except Exception:
+                dev = None
+        if dev is None:
+            try:
+                dev = pa.get_default_wasapi_loopback()
+            except Exception:
+                dev = None
         if dev is None:
             for d in pa.get_loopback_device_info_generator():
                 dev = d
@@ -491,12 +573,14 @@ class VideoSender:
 # RECEIVER: audio (UDP/TCP LMA2 + FEC + Opus -> WASAPI output)
 # =============================================================================================
 class WinAudioPlayer:
-    def __init__(self, session_id, low_latency, tcp_sock, udp_send_ack, on_finished=None):
+    def __init__(self, session_id, low_latency, tcp_sock, udp_send_ack, on_finished=None,
+                 output_device=None):
         self.session = session_id & 0xFFFFFFFF
         self.low_latency = low_latency
         self.tcp = tcp_sock
         self.udp_send_ack = udp_send_ack
         self.on_finished = on_finished
+        self.output_device = output_device  # playback device name; None = system default
         self.running = True
         self.lock = threading.Lock()
         self.frames = {}          # seq -> (payload, pts, samples, arrival_ns)
@@ -521,13 +605,17 @@ class WinAudioPlayer:
     def start(self):
         self.decoder = P.OpusDecoder()
         if sd is not None:
-            try:
-                self.stream = sd.OutputStream(samplerate=P.SAMPLE_RATE, channels=P.CHANNELS,
-                                              dtype="int16", blocksize=P.PACKET_FRAMES,
-                                              latency="low", callback=self._audio_cb)
-                self.stream.start()
-            except Exception:
-                self.stream = None
+            idx = resolve_output_device(self.output_device)
+            candidates = ([idx, None] if idx is not None else [None])
+            for dev in candidates:
+                try:
+                    self.stream = sd.OutputStream(samplerate=P.SAMPLE_RATE, channels=P.CHANNELS,
+                                                  dtype="int16", blocksize=P.PACKET_FRAMES,
+                                                  latency="low", device=dev, callback=self._audio_cb)
+                    self.stream.start()
+                    break
+                except Exception:
+                    self.stream = None
         self.sched_thread = threading.Thread(target=self._scheduler, name="LMAudioRecvSched", daemon=True)
         self.sched_thread.start()
         if self.tcp is not None:
@@ -927,13 +1015,14 @@ class WinVideoReceiver:
 # =============================================================================================
 class ReceiverServer:
     def __init__(self, on_video_frame=None, on_video_started=None, on_video_closed=None,
-                 on_audio_started=None, on_audio_closed=None, on_error=None):
+                 on_audio_started=None, on_audio_closed=None, on_error=None, get_output_device=None):
         self.on_video_frame = on_video_frame
         self.on_video_started = on_video_started
         self.on_video_closed = on_video_closed
         self.on_audio_started = on_audio_started
         self.on_audio_closed = on_audio_closed
         self.on_error = on_error
+        self.get_output_device = get_output_device  # callable -> playback device name or None
         self.running = False
         self.video_srv = None
         self.audio_srv = None
@@ -1016,7 +1105,7 @@ class ReceiverServer:
         if u is None:
             return
         try:
-            u.sendto(P.AUDIO_ACK_MAGIC + struct.pack(">I", session & 0xFFFFFFFF), addr)
+            u.sendto(P.AUDIO_ACK_MAGIC + struct.pack(">I", session & 0xFFFFFFFF), (addr, port))
         except Exception:
             pass
 
@@ -1107,8 +1196,15 @@ class ReceiverServer:
                         if self.on_audio_closed:
                             self.on_audio_closed()
 
+                    output_dev = None
+                    if self.get_output_device is not None:
+                        try:
+                            output_dev = self.get_output_device()
+                        except Exception:
+                            output_dev = None
                     player = WinAudioPlayer(info["session"], info["low_latency"], s,
-                                            self._udp_send_ack, on_finished=on_finished)
+                                            self._udp_send_ack, on_finished=on_finished,
+                                            output_device=output_dev)
                     self.audio_player = player
                 player.start()
                 s.sendall(b"K")

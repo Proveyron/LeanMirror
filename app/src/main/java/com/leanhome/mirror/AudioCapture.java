@@ -71,11 +71,11 @@ public final class AudioCapture {
     private AudioRecord record;
     private Thread thread;
 
-    private AudioManager audioManager;
-    private boolean phoneMuteActive = false;
-    private boolean weMutedStream = false;
-    private boolean volumeReceiverRegistered = false;
-    private BroadcastReceiver volumeReceiver;
+    private static AudioManager sAudioManager;
+    private static boolean sPhoneMuteActive = false;
+    private static boolean sWeMutedStream = false;
+    private static boolean sVolumeReceiverRegistered = false;
+    private static BroadcastReceiver sVolumeReceiver;
 
     private long framesCaptured = 0;
     private volatile String mode = "";
@@ -162,7 +162,7 @@ public final class AudioCapture {
             }
         }
         record = null;
-        restorePhoneMedia();
+        restoreCastMute(ctx);
     }
 
     /**
@@ -183,49 +183,53 @@ public final class AudioCapture {
     }
 
     /**
-     * Mutes only the STREAM_MUSIC mute flag while casting. The volume index is never modified
-     * (ADJUST_MUTE keeps the user's volume steps intact), and AudioPlaybackCapture taps audio
-     * before stream volume/mute, so TV loudness is unaffected. A receiver re-mutes if the
-     * user unmutes/changes the phone volume during the cast; the original mute state is restored
-     * when the cast ends.
+     * Mutes only the STREAM_MUSIC mute flag while casting (audio or video-only). The volume
+     * index is never modified (ADJUST_MUTE keeps the user's volume steps intact), and
+     * AudioPlaybackCapture taps audio before stream volume/mute, so receiver loudness is
+     * unaffected. A receiver re-mutes if the user unmutes/changes the media volume during the
+     * cast; the original mute state is restored when the cast ends. Works for video-only cast
+     * sessions too (e.g. Android 9 TV boxes that cannot capture audio), so the sending device
+     * does not keep playing sound locally while it mirrors.
      */
-    private synchronized void mutePhoneMedia() {
-        if (phoneMuteActive) return;
+    static synchronized void muteForCast(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        if (sPhoneMuteActive) return;
         try {
-            if (audioManager == null) {
-                audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (sAudioManager == null) {
+                sAudioManager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
             }
-            if (audioManager == null || audioManager.isVolumeFixed()) return;
-            phoneMuteActive = true;
+            if (sAudioManager == null || sAudioManager.isVolumeFixed()) return;
+            sPhoneMuteActive = true;
             try {
-                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                         .putBoolean(KEY_PHONE_MUTE, true).apply();
             } catch (Throwable ignored) {
             }
-            registerVolumeGuard();
-            if (!audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
-                weMutedStream = true;
+            registerVolumeGuard(app);
+            if (!sAudioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                sAudioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                sWeMutedStream = true;
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private void registerVolumeGuard() {
-        if (volumeReceiverRegistered) return;
+    private static void registerVolumeGuard(final Context app) {
+        if (sVolumeReceiverRegistered) return;
         try {
-            volumeReceiver = new BroadcastReceiver() {
+            sVolumeReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    if (!phoneMuteActive || audioManager == null) return;
+                    if (!sPhoneMuteActive || sAudioManager == null) return;
                     if (intent != null && intent.getAction() != null
                             && "android.media.VOLUME_CHANGED_ACTION".equals(intent.getAction())) {
                         int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
                         if (stream != -1 && stream != AudioManager.STREAM_MUSIC) return;
                     }
                     try {
-                        if (!audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        if (!sAudioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                            sAudioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
                                     AudioManager.ADJUST_MUTE, 0);
                         }
                     } catch (Throwable ignored) {
@@ -236,39 +240,42 @@ public final class AudioCapture {
             filter.addAction("android.media.VOLUME_CHANGED_ACTION");
             filter.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
             if (Build.VERSION.SDK_INT >= 33) {
-                ctx.registerReceiver(volumeReceiver, filter, Context.RECEIVER_EXPORTED);
+                app.registerReceiver(sVolumeReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
-                ctx.registerReceiver(volumeReceiver, filter);
+                app.registerReceiver(sVolumeReceiver, filter);
             }
-            volumeReceiverRegistered = true;
+            sVolumeReceiverRegistered = true;
         } catch (Throwable ignored) {
         }
     }
 
-    private synchronized void restorePhoneMedia() {
-        phoneMuteActive = false;
-        if (volumeReceiverRegistered) {
+    static synchronized void restoreCastMute(Context context) {
+        sPhoneMuteActive = false;
+        Context app = context != null ? context.getApplicationContext() : null;
+        if (sVolumeReceiverRegistered && app != null) {
             try {
-                ctx.unregisterReceiver(volumeReceiver);
+                app.unregisterReceiver(sVolumeReceiver);
             } catch (Throwable ignored) {
             }
-            volumeReceiverRegistered = false;
         }
-        volumeReceiver = null;
+        sVolumeReceiverRegistered = false;
+        sVolumeReceiver = null;
         try {
-            if (audioManager != null) {
-                if (weMutedStream && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            if (sAudioManager != null) {
+                if (sWeMutedStream && sAudioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
                     // ADJUST_UNMUTE restores the audible state without writing the volume index.
-                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                    sAudioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
                 }
             }
         } catch (Throwable ignored) {
         }
-        weMutedStream = false;
-        try {
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putBoolean(KEY_PHONE_MUTE, false).apply();
-        } catch (Throwable ignored) {
+        sWeMutedStream = false;
+        if (app != null) {
+            try {
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_PHONE_MUTE, false).apply();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -276,7 +283,7 @@ public final class AudioCapture {
     // MediaProjection AudioPlaybackCapture -> Opus -> UDP/FEC (TCP fallback)
     // ---------------------------------------------------------------------------------------------
     private void captureLoop() {
-        mutePhoneMedia();
+        muteForCast(ctx);
         try {
             runProjectionMode();
         } catch (Throwable t) {
@@ -287,7 +294,7 @@ public final class AudioCapture {
         } finally {
             running = false;
             closeUdp();
-            restorePhoneMedia();
+            restoreCastMute(ctx);
         }
     }
 

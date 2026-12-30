@@ -275,6 +275,11 @@ public final class MirrorService extends Service {
             startControlChannel();
             updateNotification(getString(R.string.notif_streaming_60, host));
             statusText = getString(R.string.status_streaming_to, host);
+            // Mute the sending device's media stream for the whole cast (also when the session
+            // is video-only, e.g. Android 9 TV boxes): sound must come from the receiver, never
+            // stay on the device being mirrored. Volume steps are untouched; the previous mute
+            // state is restored in onDestroy (and by AudioCapture.stop when audio is active).
+            AudioCapture.muteForCast(this);
             videoEncoder = new VideoEncoder(this, projection, videoOut, bitrateMbps, highLatency,
                     new VideoEncoder.Listener() {
                 @Override
@@ -666,6 +671,9 @@ public final class MirrorService extends Service {
             } catch (Throwable ignored) {
             }
         }
+        // Restores the media mute for video-only casts too (AudioCapture.stop already restored
+        // it when audio was active; this is idempotent).
+        AudioCapture.restoreCastMute(this);
         closeQuietly(videoOut);
         closeQuietly(audioOut);
         closeQuietly(videoSocket);

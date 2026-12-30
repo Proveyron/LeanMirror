@@ -1,17 +1,23 @@
 # -*- coding: utf-8 -*-
 """LeanMirror for Windows - single-page universal mirroring host (send + receive), protocol v2."""
 import json
+import math
 import os
 import platform
+import re
 import socket
 import struct
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QImage, QLinearGradient,
+                           QPainter, QPainterPath, QPen)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
@@ -63,6 +69,10 @@ class Discovery:
         self.threads = []
         self.devices = {}
         self.lock = threading.Lock()
+        self.force_refresh = False
+
+    def trigger(self):
+        self.force_refresh = True
 
     def start(self):
         self.running = True
@@ -123,9 +133,11 @@ class Discovery:
         except Exception:
             return
         last_send = 0.0
+        self_name_prev = None
         while self.running:
             now = time.monotonic()
-            if now - last_send > 2.0:
+            if now - last_send > 2.0 or self.force_refresh:
+                self.force_refresh = False
                 last_send = now
                 for b in broadcast_addrs(self.ip):
                     try:
@@ -157,12 +169,22 @@ class Discovery:
                                 self.devices[ip] = {"ip": ip, "name": name or ip, "model": model, "type": typ,
                                                     "last": time.monotonic()}
             changed = False
+            self_name = (self.get_name() or DEFAULT_NAME).strip()
+            if self_name != self_name_prev:
+                self_name_prev = self_name
+                changed = True
             with self.lock:
-                dead = [k for k, v in self.devices.items() if now - v["last"] > 8.0]
+                old_self = self.devices.get(self.ip)
+                if old_self is None or old_self.get("name") != self_name:
+                    changed = True
+                self.devices[self.ip] = {"ip": self.ip, "name": self_name, "model": "Windows",
+                                         "type": "desktop", "last": now, "local": True}
+                dead = [k for k, v in self.devices.items() if not v.get("local") and now - v["last"] > 8.0]
                 for k in dead:
                     self.devices.pop(k, None)
                     changed = True
-                devs = sorted(self.devices.values(), key=lambda d: (d["name"].lower(), d["ip"]))
+                devs = sorted(self.devices.values(),
+                              key=lambda d: (not d.get("local", False), d["name"].lower(), d["ip"]))
             if changed or data:
                 try:
                     self.on_devices(devs)
@@ -185,6 +207,8 @@ class Bridge(QObject):
     audioStarted = Signal(str)
     sendError = Signal(str)
     castStopped = Signal(str)
+    status = Signal(str)
+    remoteCast = Signal(str)
 
 
 class VideoWidget(QWidget):
@@ -220,43 +244,388 @@ class VideoWidget(QWidget):
         p.drawImage(target, img)
 
 
+class GlyphBadge(QWidget):
+    """Round gradient device badge with a crisp vector glyph (TV, phone, tablet, desktop, cast)."""
+
+    def __init__(self, typ, size=64):
+        super().__init__()
+        self.typ = (typ or "device").lower()
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        cx, cy = w / 2.0, h / 2.0
+        r = min(w, h) / 2.0
+        grad = QLinearGradient(0, 0, w, h)
+        grad.setColorAt(0.0, QColor(0x3B, 0x82, 0xF6))
+        grad.setColorAt(1.0, QColor(0x22, 0xB8, 0xE6))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(grad))
+        p.drawEllipse(QPointF(cx, cy), r * 0.92, r * 0.92)
+        ring = QPen(QColor(255, 255, 255, 70))
+        ring.setWidthF(max(1.0, r * 0.05))
+        p.setPen(ring)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), r * 0.88, r * 0.88)
+
+        s = r * 0.44
+        pen = QPen(QColor(255, 255, 255), max(2.0, r * 0.10))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        t = self.typ
+        if t == "phone":
+            p.drawRoundedRect(QRectF(cx - s * 0.56, cy - s * 1.02, s * 1.12, s * 2.04), s * 0.30, s * 0.30)
+            p.drawLine(QPointF(cx - s * 0.16, cy + s * 0.72), QPointF(cx + s * 0.16, cy + s * 0.72))
+        elif t == "tablet":
+            p.drawRoundedRect(QRectF(cx - s * 0.82, cy - s * 0.98, s * 1.64, s * 1.96), s * 0.24, s * 0.24)
+            p.drawLine(QPointF(cx - s * 0.12, cy + s * 0.72), QPointF(cx + s * 0.12, cy + s * 0.72))
+        elif t == "desktop":
+            p.drawRoundedRect(QRectF(cx - s * 1.05, cy - s * 1.00, s * 2.10, s * 1.38), s * 0.20, s * 0.20)
+            p.drawLine(QPointF(cx, cy + s * 0.38), QPointF(cx, cy + s * 0.86))
+            p.drawLine(QPointF(cx - s * 0.52, cy + s * 0.88), QPointF(cx + s * 0.52, cy + s * 0.88))
+        elif t == "tv":
+            p.drawRoundedRect(QRectF(cx - s * 1.10, cy - s * 0.86, s * 2.20, s * 1.28), s * 0.20, s * 0.20)
+            p.drawLine(QPointF(cx, cy + s * 0.42), QPointF(cx, cy + s * 0.88))
+            p.drawLine(QPointF(cx - s * 0.48, cy + s * 0.90), QPointF(cx + s * 0.48, cy + s * 0.90))
+        else:
+            # Generic LeanMirror screen with a cast wave.
+            p.drawRoundedRect(QRectF(cx - s * 1.02, cy - s * 0.82, s * 1.44, s * 0.98), s * 0.18, s * 0.18)
+            p.drawLine(QPointF(cx - s * 0.30, cy + s * 0.64), QPointF(cx + s * 0.72, cy + s * 0.64))
+            p.drawLine(QPointF(cx + s * 0.22, cy + s * 0.40), QPointF(cx + s * 0.22, cy + s * 0.64))
+            p.drawLine(QPointF(cx + s * 0.50, cy + s * 0.40), QPointF(cx + s * 0.50, cy + s * 0.64))
+        p.end()
+
+
+class IconButton(QPushButton):
+    """Square icon button with a custom-painted glyph and identical box size for gear/refresh."""
+
+    def __init__(self, kind, tooltip="", parent=None):
+        super().__init__(parent)
+        self.kind = kind
+        self._hover = False
+        self._down = False
+        self.setFixedSize(38, 38)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setStyleSheet("background:transparent;border:none;")
+
+    def enterEvent(self, ev):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, ev):
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, ev):
+        self._down = True
+        self.update()
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        self._down = False
+        self.update()
+        super().mouseReleaseEvent(ev)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        if self._down:
+            bg, border = QColor("#1B3A66"), QColor("#60A5FA")
+        elif self._hover:
+            bg, border = QColor("#1A3052"), QColor("#3B82F6")
+        else:
+            bg, border = QColor("#13233D"), QColor("#2A4066")
+        if self.hasFocus():
+            border = QColor("#6FA8FF")
+        p.setPen(QPen(border, 1.3))
+        p.setBrush(bg)
+        p.drawRoundedRect(r, 9, 9)
+
+        ink = QColor("#F3F7FD")
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        if self.kind == "gear":
+            pen = QPen(ink, 2.1)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for i in range(8):
+                a = math.radians(i * 45.0 + 22.5)
+                p.drawLine(QPointF(cx + math.cos(a) * 6.4, cy + math.sin(a) * 6.4),
+                           QPointF(cx + math.cos(a) * 8.6, cy + math.sin(a) * 8.6))
+            pen = QPen(ink, 2.0)
+            p.setPen(pen)
+            p.drawEllipse(QPointF(cx, cy), 5.3, 5.3)
+            p.drawEllipse(QPointF(cx, cy), 1.6, 1.6)
+        else:
+            pen = QPen(ink, 2.1)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            rad = 6.4
+            p.drawArc(QRectF(cx - rad, cy - rad, rad * 2, rad * 2), 70 * 16, 275 * 16)
+            # Arrowhead at the arc end (35 deg), pointing clockwise along the circle.
+            th = math.radians(35.0)
+            ex, ey = cx + rad * math.cos(th), cy - rad * math.sin(th)
+            tx, ty = math.sin(th), math.cos(th)          # clockwise tangent (screen coords)
+            nx, ny = -ty, tx                              # normal
+            wing1 = QPointF(ex - tx * 4.4 + nx * 2.6, ey - ty * 4.4 + ny * 2.6)
+            wing2 = QPointF(ex - tx * 4.4 - nx * 2.6, ey - ty * 4.4 - ny * 2.6)
+            p.setBrush(ink)
+            p.setPen(Qt.PenStyle.NoPen)
+            path = QPainterPath()
+            path.moveTo(ex + tx * 0.8, ey + ty * 0.8)
+            path.lineTo(wing1)
+            path.lineTo(wing2)
+            path.closeSubpath()
+            p.drawPath(path)
+        p.end()
+
+
+class StatusDot(QWidget):
+    """Small painted status dot (no font-glyph baseline issues)."""
+
+    def __init__(self, color="#5B82F6", parent=None):
+        super().__init__(parent)
+        self.color = QColor(color)
+        self.setFixedSize(14, 14)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_color(self, color):
+        self.color = QColor(color)
+        self.update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.color)
+        p.drawEllipse(QPointF(self.width() / 2.0, self.height() / 2.0), 5.0, 5.0)
+        p.end()
+
+
 class DeviceCard(QFrame):
     clicked = Signal(str, str)
+    dropped = Signal(object, object)
 
     def __init__(self, dev):
         super().__init__()
         self.dev = dev
         self.setObjectName("card")
-        self.setFixedSize(190, 176)
+        self.setFixedSize(190, 180)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAcceptDrops(False)
+        self._press_pos = None
+        self._dragging = False
+        self._ghost = None
+        self._target = None
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 14, 12, 12)
+        lay.setContentsMargins(12, 16, 12, 12)
         lay.setSpacing(3)
         lay.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         typ = (dev.get("type") or "device").lower()
-        glyph = {"tv": "TV", "phone": "CEL", "tablet": "TAB", "desktop": "PC"}.get(typ, "DEV")
-        badge = QLabel(glyph)
-        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFixedSize(64, 64)
-        badge.setStyleSheet("background:#2F6FED;color:white;border-radius:32px;font-weight:700;font-size:15px;")
+        badge = GlyphBadge(typ, 64)
         lay.addWidget(badge, alignment=Qt.AlignmentFlag.AlignHCenter)
-        lay.addSpacing(4)
-        n = QLabel(dev.get("name") or dev.get("ip"))
+        lay.addSpacing(6)
+        full_name = dev.get("name") or dev.get("ip") or ""
+        n = QLabel()
         n.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        n.setStyleSheet("font-weight:700;font-size:14px;color:#EAF1FA;")
+        n.setStyleSheet("font-weight:700;font-size:14px;color:#F5F9FF;")
+        fm = QFontMetrics(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        if fm.horizontalAdvance(full_name) > 166:
+            n.setText(fm.elidedText(full_name, Qt.TextElideMode.ElideRight, 166))
+            n.setToolTip(full_name)
+        else:
+            n.setText(full_name)
         lay.addWidget(n)
         ip = QLabel(dev.get("ip", ""))
         ip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ip.setStyleSheet("color:#9DB3CE;font-size:12px;")
+        ip.setStyleSheet("color:#B9CDE6;font-size:12px;")
         lay.addWidget(ip)
-        m = QLabel(dev.get("model") or dev.get("type") or "")
+        mtext = dev.get("model") or dev.get("type") or ""
+        if dev.get("local"):
+            mtext = (mtext + " \u2022 este PC") if mtext else "este PC"
+        m = QLabel(mtext)
         m.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        m.setStyleSheet("color:#7F93AD;font-size:11px;")
+        m.setStyleSheet("color:#A3B8D2;font-size:11px;")
         lay.addWidget(m)
+        for w in (badge, n, ip, m):
+            w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self.dev.get("local"):
+            # Small green dot in the corner of this PC's own card.
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            cx, cy = self.width() - 15.0, 15.0
+            p.setPen(QPen(QColor("#0D1B2E"), 2.4))
+            p.setBrush(QColor("#22C55E"))
+            p.drawEllipse(QPointF(cx, cy), 5.2, 5.2)
+            p.end()
+
+    # ---- click + drag-and-drop ----
+    def _highlight(self, on):
+        self.setProperty("dropTarget", bool(on))
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def _start_drag(self, gp):
+        self._dragging = True
+        ghost = QLabel(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        ghost.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        ghost.setText("  " + (self.dev.get("name") or self.dev.get("ip")) + "  ")
+        ghost.setStyleSheet("background:#12294A;color:#FFFFFF;border:2px solid #60A5FA;"
+                            "border-radius:9px;padding:8px 12px;font-weight:700;font-size:13px;")
+        ghost.adjustSize()
+        ghost.move(gp - QPoint(40, 22))
+        ghost.show()
+        self._ghost = ghost
+        self._highlight(True)
+
+    def _update_target(self, gp):
+        w = QApplication.widgetAt(gp)
+        target = None
+        while w is not None:
+            if isinstance(w, DeviceCard):
+                if w is not self:
+                    target = w
+                break
+            w = w.parentWidget()
+        if target is not self._target:
+            if self._target is not None:
+                self._target._highlight(False)
+            self._target = target
+            if target is not None:
+                target._highlight(True)
+
+    def _end_drag(self):
+        if self._target is not None:
+            self._target._highlight(False)
+        self._target = None
+        self._highlight(False)
+        if self._ghost is not None:
+            self._ghost.close()
+            self._ghost.deleteLater()
+            self._ghost = None
+        self._dragging = False
+        try:
+            self.releaseMouse()
+        except Exception:
+            pass
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = ev.globalPosition().toPoint()
+            self._dragging = False
+            self.grabMouse()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._press_pos is None:
+            return
+        gp = ev.globalPosition().toPoint()
+        if not self._dragging and (gp - self._press_pos).manhattanLength() >= 10:
+            self._start_drag(gp)
+        if self._dragging:
+            if self._ghost is not None:
+                self._ghost.move(gp - QPoint(40, 22))
+            self._update_target(gp)
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() != Qt.MouseButton.LeftButton:
+            return
+        gp = ev.globalPosition().toPoint()
+        if self._dragging:
+            target = self._target
+            self._end_drag()
+            self._press_pos = None
+            if target is not None and target is not self:
+                self.dropped.emit(self.dev, target.dev)
+            ev.accept()
+            return
+        was_click = self._press_pos is not None and self.rect().contains(ev.position().toPoint())
+        self._press_pos = None
+        try:
+            self.releaseMouse()
+        except Exception:
+            pass
+        if was_click:
             self.clicked.emit(self.dev.get("ip", ""), self.dev.get("name", self.dev.get("ip", "")))
+        ev.accept()
+
+
+# =============================================================================================
+# HTTP control endpoint (port 8080): remote orchestration (/cast?host=<ip>)
+# =============================================================================================
+class CastHttpServer:
+    def __init__(self, on_cast):
+        self.on_cast = on_cast
+        self.httpd = None
+        self.thread = None
+
+    def start(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path == "/cast":
+                    host = (qs.get("host") or [""])[0].strip()
+                    if host and len(host) <= 64 and re.match(r"^[A-Za-z0-9.\-:]+$", host):
+                        try:
+                            outer.on_cast(host)
+                        except Exception:
+                            pass
+                        code, body = 200, b"OK"
+                    else:
+                        code, body = 400, b"bad host"
+                elif parsed.path in ("/", "/index.html"):
+                    code, body = 200, b"LeanMirror Windows"
+                else:
+                    code, body = 404, b"not found"
+                self.send_response(code)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        try:
+            self.httpd = ThreadingHTTPServer(("0.0.0.0", P.HTTP_PORT), Handler)
+            self.thread = threading.Thread(target=self.httpd.serve_forever, name="LMCastHttp", daemon=True)
+            self.thread.start()
+            return True
+        except Exception:
+            self.httpd = None
+            return False
+
+    def stop(self):
+        h = self.httpd
+        self.httpd = None
+        if h is not None:
+            try:
+                h.shutdown()
+            except Exception:
+                pass
+            try:
+                h.server_close()
+            except Exception:
+                pass
 
 
 # =============================================================================================
@@ -275,6 +644,8 @@ class MainWindow(QMainWindow):
         self.bridge.videoClosed.connect(self._on_video_closed)
         self.bridge.sendError.connect(self._on_send_error)
         self.bridge.castStopped.connect(self._on_cast_stopped)
+        self.bridge.status.connect(self._on_status_msg)
+        self.bridge.remoteCast.connect(self._on_remote_cast_request)
 
         self.settings = self._load_settings()
         self.ip = local_ip()
@@ -283,9 +654,11 @@ class MainWindow(QMainWindow):
         self.video_sender = None
         self.audio_sender = None
         self.receiver = None
+        self.cast_http = None
         self.receiving_ip = ""
         self.discovery = None
         self.devices = []
+        self.device_cards = []
         self._build_ui()
         self._apply_styles()
         self._start_services()
@@ -295,7 +668,7 @@ class MainWindow(QMainWindow):
     # ---- settings ----
     def _load_settings(self):
         d = {"name": DEFAULT_NAME, "game_mode": False, "bitrate": P.MOVIE_BITRATE_MBPS,
-             "scale_mode": 1, "receive_scale": 1}
+             "scale_mode": 1, "receive_scale": 1, "audio_output": "", "audio_loopback": ""}
         try:
             if SETTINGS_PATH.exists():
                 d.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
@@ -343,10 +716,7 @@ class MainWindow(QMainWindow):
         titles.addWidget(self.sub_lbl)
         hl.addLayout(titles)
         hl.addStretch(1)
-        self.gear_btn = QPushButton("\u2699")
-        self.gear_btn.setObjectName("gear")
-        self.gear_btn.setFixedSize(44, 44)
-        self.gear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.gear_btn = IconButton("gear", "Configura\u00e7\u00f5es")
         self.gear_btn.clicked.connect(self._toggle_settings)
         hl.addWidget(self.gear_btn)
         outer.addWidget(header)
@@ -372,8 +742,7 @@ class MainWindow(QMainWindow):
         status.setObjectName("statusCard")
         sl = QHBoxLayout(status)
         sl.setContentsMargins(14, 10, 12, 10)
-        self.status_dot = QLabel("\u25CF")
-        self.status_dot.setStyleSheet("color:#5B82F6;font-size:15px;")
+        self.status_dot = StatusDot("#5B82F6")
         self.status_lbl = QLabel("N\u00e3o espelhando")
         self.status_lbl.setObjectName("statusText")
         self.stop_btn = QPushButton("Parar espelhamento")
@@ -397,10 +766,7 @@ class MainWindow(QMainWindow):
         self.count_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.count_lbl.setFixedSize(38, 38)
         row.addWidget(self.count_lbl)
-        self.refresh_btn = QPushButton("\u21BB")
-        self.refresh_btn.setObjectName("iconBtn")
-        self.refresh_btn.setFixedSize(38, 38)
-        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn = IconButton("refresh", "Atualizar dispositivos")
         self.refresh_btn.clicked.connect(self._refresh_devices_now)
         row.addWidget(self.refresh_btn)
         v.addLayout(row)
@@ -421,15 +787,24 @@ class MainWindow(QMainWindow):
         self.empty_lbl = QLabel("Nenhum dispositivo encontrado ainda.\n"
                                 "Use a engrenagem \u2192 Conex\u00e3o manual para digitar um IP.")
         self.empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_lbl.setStyleSheet("color:#7F93AD;font-size:13px;")
+        self.empty_lbl.setStyleSheet("color:#A3B8D2;font-size:13px;")
         v.addWidget(self.empty_lbl)
         return page
 
     def _build_settings_page(self):
         page = QWidget()
-        v = QVBoxLayout(page)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        host = QWidget()
+        v = QVBoxLayout(host)
         v.setContentsMargins(22, 12, 22, 18)
         v.setSpacing(14)
+        scroll.setWidget(host)
+        outer.addWidget(scroll)
 
         top = QHBoxLayout()
         t = QLabel("Configura\u00e7\u00f5es")
@@ -457,7 +832,7 @@ class MainWindow(QMainWindow):
         self.name_edit.editingFinished.connect(self._on_name_changed)
         l1.addWidget(self.name_edit)
         info = QLabel("IP local: %s  \u2022  Windows (%s)" % (self.ip, platform.release()))
-        info.setStyleSheet("color:#8FA5BF;font-size:12px;")
+        info.setStyleSheet("color:#A9BDD6;font-size:12px;")
         l1.addWidget(info)
         v.addWidget(c1)
 
@@ -481,6 +856,41 @@ class MainWindow(QMainWindow):
         r2.addWidget(self.manual_btn)
         l2.addLayout(r2)
         v.addWidget(c2)
+
+        # Audio devices (playback on receive + system capture on send)
+        c_audio = QFrame()
+        c_audio.setObjectName("card")
+        la = QVBoxLayout(c_audio)
+        la.setContentsMargins(16, 12, 16, 14)
+        la.setSpacing(8)
+        ha = QLabel("\u00c1udio")
+        ha.setObjectName("cardTitle")
+        la.addWidget(ha)
+        row_out = QHBoxLayout()
+        lbl_out = QLabel("Sa\u00edda de \u00e1udio (recep\u00e7\u00e3o)")
+        lbl_out.setMinimumWidth(230)
+        row_out.addWidget(lbl_out)
+        self.audio_out_combo = QComboBox()
+        self.audio_out_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.audio_out_combo.currentIndexChanged.connect(self._on_audio_output_changed)
+        row_out.addWidget(self.audio_out_combo, 1)
+        la.addLayout(row_out)
+        row_loop = QHBoxLayout()
+        lbl_loop = QLabel("Captura do sistema (transmiss\u00e3o)")
+        lbl_loop.setMinimumWidth(230)
+        row_loop.addWidget(lbl_loop)
+        self.audio_loop_combo = QComboBox()
+        self.audio_loop_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.audio_loop_combo.currentIndexChanged.connect(self._on_audio_loopback_changed)
+        row_loop.addWidget(self.audio_loop_combo, 1)
+        la.addLayout(row_loop)
+        adesc = QLabel("A recep\u00e7\u00e3o toca no dispositivo de sa\u00edda escolhido. A transmiss\u00e3o captura o "
+                      "\u00e1udio do sistema (WASAPI loopback) do dispositivo escolhido. As mudan\u00e7as valem "
+                      "para a pr\u00f3xima transmiss\u00e3o/recep\u00e7\u00e3o.")
+        adesc.setWordWrap(True)
+        adesc.setStyleSheet("color:#A9BDD6;font-size:12px;")
+        la.addWidget(adesc)
+        v.addWidget(c_audio)
 
         # Quality
         c3 = QFrame()
@@ -517,7 +927,7 @@ class MainWindow(QMainWindow):
                       "por UDP com FEC 3+2, com fallback autom\u00e1tico para TCP. No modo jogo o v\u00eddeo "
                       "do receptor aparece imediatamente; no modo filme ele acompanha o rel\u00f3gio do \u00e1udio.")
         desc.setWordWrap(True)
-        desc.setStyleSheet("color:#8FA5BF;font-size:12px;")
+        desc.setStyleSheet("color:#A9BDD6;font-size:12px;")
         l3.addWidget(desc)
         v.addWidget(c3)
 
@@ -536,6 +946,7 @@ class MainWindow(QMainWindow):
         v.addWidget(c4)
 
         v.addStretch(1)
+        self._reload_audio_devices()
         return page
 
     def _build_receive_page(self):
@@ -548,7 +959,7 @@ class MainWindow(QMainWindow):
         bl = QHBoxLayout(bar)
         bl.setContentsMargins(14, 8, 14, 8)
         self.recv_lbl = QLabel("Recebendo")
-        self.recv_lbl.setStyleSheet("color:#EAF1FA;font-weight:600;")
+        self.recv_lbl.setStyleSheet("color:#F3F7FD;font-weight:600;")
         self.recv_stop = QPushButton("Parar")
         self.recv_stop.setObjectName("dangerBtn")
         self.recv_stop.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -565,34 +976,41 @@ class MainWindow(QMainWindow):
         self.setStyleSheet("""
             QMainWindow, QWidget { background:#081120; color:#EAF1FA; font-family:'Segoe UI',Arial,sans-serif; }
             #header { background:#0B1526; border-bottom:1px solid #1B2B45; }
-            #title { font-size:22px; font-weight:800; color:#F3F7FD; }
-            #subtitle { color:#8FA5BF; font-size:12px; }
-            #gear, #iconBtn { background:#13233D; color:#EAF1FA; border:1px solid #24395A; border-radius:9px; font-size:20px; font-weight:700; }
-            #gear:hover, #iconBtn:hover { background:#1A3052; }
-            #statusCard { background:#101F37; border:1px solid #1E3252; border-radius:9px; }
-            #statusText { font-size:13px; color:#EAF1FA; }
-            #sectionTitle { font-size:16px; font-weight:700; color:#F3F7FD; }
-            #countBadge { background:#13233D; border:1px solid #24395A; border-radius:9px; color:#9DB3CE; font-weight:700; }
-            #card { background:#101F37; border:1px solid #1E3252; border-radius:9px; }
+            #title { font-size:22px; font-weight:800; color:#F5F9FF; }
+            #subtitle { color:#A9BDD6; font-size:12px; }
+            QLabel, QRadioButton, QCheckBox { background:transparent; }
+            #statusCard { background:#101F37; border:1px solid #24395A; border-radius:9px; }
+            #statusText { font-size:13px; color:#F3F7FD; }
+            #sectionTitle { font-size:16px; font-weight:700; color:#F5F9FF; }
+            #countBadge { background:#13233D; border:1px solid #2A4066; border-radius:9px; color:#B9CDE6; font-weight:700; }
+            #card { background:#101F37; border:1px solid #24395A; border-radius:9px; }
             #card:hover { border:1px solid #3B82F6; background:#12243F; }
-            #cardTitle { font-weight:700; font-size:14px; color:#F3F7FD; }
-            QLineEdit, QSpinBox, QComboBox { background:#0C1930; border:1px solid #24395A; border-radius:9px; padding:7px 9px; color:#EAF1FA; font-size:13px; }
-            QRadioButton { font-size:13px; padding:3px 0; color:#DCE8F7; }
+            #card[dropTarget="true"] { border:2px solid #60A5FA; background:#17335A; }
+            #cardTitle { font-weight:700; font-size:14px; color:#F5F9FF; }
+            QLineEdit, QSpinBox, QComboBox { background:#0C1930; border:1px solid #2A4066; border-radius:9px; padding:7px 9px; color:#F3F7FD; font-size:13px; selection-background-color:#2563EB; }
+            QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border:1px solid #60A5FA; }
+            QComboBox QAbstractItemView { background:#0F1E36; color:#F3F7FD; border:1px solid #2A4066; selection-background-color:#1E3A63; outline:0; }
+            QSpinBox { padding-right: 22px; }
+            QRadioButton { font-size:13px; padding:4px 0; color:#E6EEF9; spacing:8px; }
             #primaryBtn { background:#2563EB; color:white; border:none; border-radius:9px; padding:9px 14px; font-weight:700; }
             #primaryBtn:hover { background:#3B82F6; }
-            #secondaryBtn { background:#13233D; color:#EAF1FA; border:1px solid #24395A; border-radius:9px; padding:8px 14px; font-weight:600; }
-            #dangerBtn { background:#2A1B2B; color:#FCA5A5; border:1px solid #6B2B36; border-radius:9px; padding:7px 12px; font-weight:700; }
+            #secondaryBtn { background:#13233D; color:#F3F7FD; border:1px solid #2A4066; border-radius:9px; padding:8px 14px; font-weight:600; }
+            #secondaryBtn:hover { background:#1A3052; }
+            #dangerBtn { background:#2A1B2B; color:#FECACA; border:1px solid #7A3340; border-radius:9px; padding:7px 12px; font-weight:700; }
             #dangerBtn:hover { background:#3A1E2A; }
             #recvBar { background:#0B1526; border-bottom:1px solid #1B2B45; }
-            QScrollArea { background:transparent; }
+            QScrollArea { background:transparent; border:none; }
             QScrollBar:vertical { background:#0B1526; width:10px; border-radius:5px; }
-            QScrollBar::handle:vertical { background:#24395A; border-radius:5px; min-height:24px; }
+            QScrollBar::handle:vertical { background:#2A4066; border-radius:5px; min-height:24px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
         """)
 
     # ---- services ----
     def _start_services(self):
         self.discovery = Discovery(self._device_name, self._devices_from_thread)
         self.discovery.start()
+        self.cast_http = CastHttpServer(lambda host: self.bridge.remoteCast.emit(host))
+        self.cast_http.start()
         self.receiver = engine.ReceiverServer(
             on_video_frame=lambda rgb, w, h: self.bridge.videoFrame.emit(rgb, w, h),
             on_video_started=lambda ip: self.bridge.videoStarted.emit(ip),
@@ -600,6 +1018,7 @@ class MainWindow(QMainWindow):
             on_audio_started=lambda ip: self.bridge.audioStarted.emit(ip),
             on_audio_closed=lambda: None,
             on_error=lambda msg: self.bridge.sendError.emit(msg),
+            get_output_device=lambda: self.settings.get("audio_output") or None,
         )
         ok = self.receiver.start()
         if not ok:
@@ -611,16 +1030,29 @@ class MainWindow(QMainWindow):
     def _refresh_devices_now(self):
         if self.discovery is not None:
             try:
-                self.discovery.on_devices([])
+                self.discovery.trigger()
             except Exception:
                 pass
+
+    def _local_device(self):
+        return {"ip": self.ip, "name": self._device_name(), "model": "Windows", "type": "desktop",
+                "local": True}
 
     def _devices_from_thread(self, devs):
         self.bridge.devices.emit(devs)
 
     def _on_devices(self, devs):
+        merged = {}
+        for d in devs:
+            if d.get("ip") == self.ip:
+                continue
+            merged[d.get("ip")] = d
+        merged[self.ip] = self._local_device()
+        devs = sorted(merged.values(),
+                      key=lambda d: (not d.get("local", False), (d.get("name") or "").lower(), d.get("ip", "")))
         self.devices = devs
         self.count_lbl.setText(str(len(devs)))
+        self.device_cards = []
         while self.grid.count():
             item = self.grid.takeAt(0)
             w = item.widget()
@@ -630,11 +1062,63 @@ class MainWindow(QMainWindow):
         for idx, dev in enumerate(devs):
             card = DeviceCard(dev)
             card.clicked.connect(self._on_card_clicked)
+            card.dropped.connect(self._on_card_dropped)
+            self.device_cards.append(card)
             self.grid.addWidget(card, idx // cols, idx % cols)
         self.empty_lbl.setVisible(len(devs) == 0)
 
     def _on_card_clicked(self, ip, name):
+        if ip == self.ip:
+            return
         self.start_cast(ip, name)
+
+    def _on_card_dropped(self, source_dev, target_dev):
+        if not isinstance(source_dev, dict) or not isinstance(target_dev, dict):
+            return
+        sip, tip = source_dev.get("ip", ""), target_dev.get("ip", "")
+        sname = source_dev.get("name", sip)
+        tname = target_dev.get("name", tip)
+        if not sip or not tip or sip == tip:
+            self._on_status_msg("Escolha outro aparelho")
+            return
+        if source_dev.get("local") or sip == self.ip:
+            # This PC is the dragged source: cast directly to the target device.
+            self.start_cast(tip, tname)
+            return
+        self._on_status_msg("Pedido enviado: %s \u2192 %s" % (sname, tname))
+        threading.Thread(target=self._send_cast_request, args=(sip, tip, sname), daemon=True).start()
+
+    def _send_cast_request(self, source_ip, target_ip, source_name):
+        url = "http://%s:%d/cast?host=%s" % (source_ip, P.HTTP_PORT, urllib.parse.quote(target_ip))
+        ok = False
+        try:
+            with urllib.request.urlopen(url, timeout=3.5) as r:
+                ok = 200 <= r.status < 300
+        except Exception:
+            ok = False
+        if not ok:
+            self.bridge.status.emit("N\u00e3o foi poss\u00edvel falar com %s" % source_name)
+
+    def _on_status_msg(self, text):
+        self.status_lbl.setText(text)
+        self.status_dot.set_color("#FBBF24")
+        QTimer.singleShot(4500, self._restore_status_if_idle)
+
+    def _restore_status_if_idle(self):
+        if self.pages.currentWidget() is self.receive_page:
+            return
+        self._update_cast_ui()
+
+    def _on_remote_cast_request(self, host):
+        host = (host or "").strip()
+        if not host:
+            return
+        if host == self.ip:
+            return
+        if self.cast_target is not None:
+            self.stop_cast(silent=True)
+        self.start_cast(host, host)
+        self._on_status_msg("Transmitindo para %s" % host)
 
     # ---- settings actions ----
     def _toggle_settings(self):
@@ -643,6 +1127,7 @@ class MainWindow(QMainWindow):
         if self.pages.currentWidget() is self.settings_page:
             self.pages.setCurrentWidget(self.home_page)
         else:
+            self._reload_audio_devices()
             self.pages.setCurrentWidget(self.settings_page)
 
     def _on_name_changed(self):
@@ -650,6 +1135,8 @@ class MainWindow(QMainWindow):
         self.settings["name"] = n
         self._save_settings()
         self._refresh_header()
+        self._on_devices(self.devices)
+        self._refresh_devices_now()
 
     def _on_mode_changed(self):
         game = self.rb_game.isChecked()
@@ -683,6 +1170,43 @@ class MainWindow(QMainWindow):
         self._save_settings()
         self.video_widget.update()
 
+    # ---- audio devices ----
+    def _reload_audio_devices(self):
+        cur_out = self.settings.get("audio_output", "") or ""
+        cur_loop = self.settings.get("audio_loopback", "") or ""
+        try:
+            outs = engine.list_output_devices()
+        except Exception:
+            outs = []
+        try:
+            loops = engine.list_loopback_devices()
+        except Exception:
+            loops = []
+        for combo, cur, items, default_label in (
+                (self.audio_out_combo, cur_out, outs, "Padr\u00e3o do sistema"),
+                (self.audio_loop_combo, cur_loop, loops,
+                 "Padr\u00e3o do sistema (loopback padr\u00e3o)")):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(default_label, "")
+            for name, _idx in items:
+                combo.addItem(name, name)
+            idx = combo.findData(cur)
+            if cur and idx < 0:
+                # Saved device is not connected right now: keep it visible until changed.
+                combo.addItem(cur + " (indispon\u00edvel)", cur)
+                idx = combo.count() - 1
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            combo.blockSignals(False)
+
+    def _on_audio_output_changed(self, _idx):
+        self.settings["audio_output"] = self.audio_out_combo.currentData() or ""
+        self._save_settings()
+
+    def _on_audio_loopback_changed(self, _idx):
+        self.settings["audio_loopback"] = self.audio_loop_combo.currentData() or ""
+        self._save_settings()
+
     def _manual_cast(self):
         ip = self.ip_edit.text().strip()
         if not ip:
@@ -698,7 +1222,8 @@ class MainWindow(QMainWindow):
         self.cast_name = name or ip
         err_cb = lambda msg: self.bridge.sendError.emit(msg)
         self.video_sender = engine.VideoSender(ip, game, bitrate, on_error=err_cb)
-        self.audio_sender = engine.AudioSender(ip, game, on_error=err_cb)
+        self.audio_sender = engine.AudioSender(ip, game, on_error=err_cb,
+                                               loopback_device=self.settings.get("audio_loopback") or None)
         self.video_sender.start()
         self.audio_sender.start()
         self.pages.setCurrentWidget(self.home_page)
@@ -722,7 +1247,7 @@ class MainWindow(QMainWindow):
             return
         self.stop_cast(silent=True)
         self.status_lbl.setText(msg)
-        self.status_dot.setStyleSheet("color:#F87171;font-size:15px;")
+        self.status_dot.set_color("#F87171")
         self.stop_btn.setVisible(False)
 
     def _on_cast_stopped(self, msg):
@@ -731,11 +1256,11 @@ class MainWindow(QMainWindow):
     def _update_cast_ui(self):
         if self.cast_target:
             self.status_lbl.setText("Transmitindo para %s (%s)" % (self.cast_name, self.cast_target))
-            self.status_dot.setStyleSheet("color:#4ADE80;font-size:15px;")
+            self.status_dot.set_color("#4ADE80")
             self.stop_btn.setVisible(True)
         elif self.pages.currentWidget() is not self.receive_page:
             self.status_lbl.setText("N\u00e3o espelhando")
-            self.status_dot.setStyleSheet("color:#5B82F6;font-size:15px;")
+            self.status_dot.set_color("#5B82F6")
             self.stop_btn.setVisible(False)
 
     # ---- receiving ----
@@ -764,6 +1289,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev):
         self.stop_cast(silent=True)
+        try:
+            if self.cast_http is not None:
+                self.cast_http.stop()
+        except Exception:
+            pass
         try:
             if self.receiver is not None:
                 self.receiver.stop()

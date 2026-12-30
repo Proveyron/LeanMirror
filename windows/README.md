@@ -6,8 +6,17 @@ transmissões de qualquer um deles, usando o mesmo protocolo v2.
 
 ## O que faz
 
-- **Página única**: cabeçalho com nome do PC + IP, engrenagem com todas as configurações, cartão de
-  status e grade de "Dispositivos online" (ícone, nome, IP e modelo).
+- **Página única**: cabeçalho com nome do PC + IP, engrenagem com todas as configurações (mesmo
+  tamanho de caixa/ícone do botão Atualizar), cartão de status e grade de "Dispositivos online"
+  (ícones vetoriais por tipo, nome, IP e modelo; contraste alto).
+- **Todos os aparelhos, sempre**: o próprio PC aparece na grade, com um **ponto verde** no canto do
+  cartão, junto com todos os dispositivos online da rede.
+- **Arrastar e soltar (orquestração)**: arraste o cartão de um aparelho sobre outro para fazer o
+  aparelho arrastado transmitir ao destino — por exemplo, arraste a TV box sobre o cartão do PC e a
+  TV transmite para o Windows; arraste o cartão do PC (ou de outro aparelho) sobre a TV/celular e a
+  origem escolhida recebe `GET http://<ip-origem>:8080/cast?host=<destino>`. O app também expõe o
+  mesmo endpoint `/cast?host=<ip>` na porta 8080 para ser controlado por outra instância. Clicar em
+  um cartão continua transmitindo deste PC para ele.
 - **Descoberta LAN (UDP 47810)**: responde a `LEANMIRROR/1 DISCOVER` (aparece na lista dos aparelhos
   Android) e busca os dispositivos da rede a cada 2 s. Também aceita IP manual na engrenagem.
 - **Transmitir (PC → TV/celular)**: captura a tela do Windows via FFmpeg — primeiro tenta Desktop
@@ -21,8 +30,13 @@ transmissões de qualquer um deles, usando o mesmo protocolo v2.
   - **Modo jogo**: 24 Mbps (piso 18 Mbps).
 - **Receber (TV/celular → PC)**: aceita TCP 47811 (vídeo `LMV1`), handshake TCP 47812 (`LMA2`) e
   áudio UDP 47813; decodifica H.264 com PyAV e exibe em tela cheia na janela; decodifica Opus e toca
-  pelo dispositivo de saída padrão do Windows (com FEC 3+2, jitter buffer 45/110 ms e ocultação de
-  perdas por fade).
+  pelo dispositivo de saída escolhido (com FEC 3+2, jitter buffer 45/110 ms e ocultação de perdas
+  por fade). O receiver confirma o UDP (`LMU2`), então o áudio usa o caminho UDP+FEC de verdade; quando
+  o aparelho que transmite para (fecha os sockets) ou o usuário clica em Parar, o áudio para na hora.
+- **Seção Áudio (engrenagem)**: escolha o **dispositivo de saída** para a recepção (padrão do
+  sistema ou qualquer saída WASAPI) e o **dispositivo de captura do sistema** (WASAPI loopback) para
+  a transmissão. As listas são recarregadas ao abrir a engrenagem e a escolha vale para a próxima
+  transmissão/recepção.
 - Configurações salvas em `%USERPROFILE%\.leanmirror-windows.json`.
 
 ## Requisitos

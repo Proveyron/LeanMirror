@@ -32,6 +32,8 @@ public final class MirrorServer {
         void onMirrorVideoSize(int width, int height);
         /** Phone asked for a scale mode in its handshake. */
         void onMirrorScaleMode(int mode);
+        /** Another LeanMirror instance asked this device to cast to host (drag-and-drop). */
+        void onMirrorCastRequested(String host);
         /** Called on the codec thread for every new video config; return a fresh decoder Surface. */
         Surface onMirrorVideoConfig(int width, int height);
     }
@@ -73,6 +75,16 @@ public final class MirrorServer {
             @Override
             public void onScaleRequested(int mode) {
                 notifyScale(mode);
+            }
+
+            @Override
+            public void onCastRequested(final String host) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (listener != null) listener.onMirrorCastRequested(host);
+                    }
+                });
             }
         });
         this.audioPlayer = new MirrorAudioPlayer(new MirrorAudioPlayer.Listener() {

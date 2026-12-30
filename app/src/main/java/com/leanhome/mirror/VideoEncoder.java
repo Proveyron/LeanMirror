@@ -1,6 +1,7 @@
 package com.leanhome.mirror;
 
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -141,6 +142,12 @@ public final class VideoEncoder {
     /** Inset (source px) inside the computed active rect so rounding never shows black bars. */
     private static final float VD_CROP_INSET_PX = 3f;
     private final boolean fixedVdMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2; // API 32+
+    /**
+     * API < 32: the VirtualDisplay draws straight into the encoder input surface (no GL pacer
+     * hop). On Android 9 TV boxes the extra SurfaceTexture round-trip capped mirroring at a few
+     * frames per second; direct surface input keeps the hardware encoder fed at its full rate.
+     */
+    private final boolean directVdMode = !fixedVdMode;
     /**
      * API 34+ has MediaProjection.Callback.onCapturedContentResize which drives every rotation
      * restart; on older versions the DisplayListener fallback is used instead.
@@ -349,6 +356,26 @@ public final class VideoEncoder {
      * Portrait fits inside 1080x1920 (880x1920) and is always shown whole (fit) on the TV.
      */
     private int[] maxBoxForOrientation(boolean landscape) {
+        // TV boxes mirror through a slow SurfaceFlinger composition path: 1080p caps out around
+        // 6-10 fps, while 720p roughly doubles it. Phones/tablets keep 1080p.
+        boolean tvLike = false;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            tvLike = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                    || pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION);
+        } catch (Throwable ignored) {
+        }
+        if (!tvLike) {
+            try {
+                int uiMode = ctx.getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_TYPE_MASK;
+                tvLike = uiMode == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (tvLike) {
+            return landscape ? new int[]{1280, 720} : new int[]{720, 1280};
+        }
         return landscape ? new int[]{2352, 1080} : new int[]{1080, 1920};
     }
 
@@ -464,10 +491,11 @@ public final class VideoEncoder {
             vdDpi = origDpi;
             computeCrop(w, h);
         } else {
-            // Legacy (< API 32): VirtualDisplay matches the captured-content size 1:1.
-            vdW = w;
-            vdH = h;
-            vdDpi = origDpi;
+            // Legacy (< API 32): VirtualDisplay draws directly into the encoder input surface,
+            // sized to the (16-px aligned) encoder dimensions.
+            vdW = encW;
+            vdH = encH;
+            vdDpi = encDpi;
             cropX = 0f;
             cropY = 0f;
             cropW = 1f;
@@ -482,20 +510,29 @@ public final class VideoEncoder {
             encoder = createAndConfigureEncoder();
             // createInputSurface() is only valid in the Configured state (before start()).
             inputSurface = encoder.createInputSurface();
-            GlPacer p = new GlPacer(vdW, vdH, encoderFps, pacerListener);
-            if (!p.start()) throw new IOException("frame pacer init failed");
-            if (!p.bindEncoder(inputSurface, encW, encH, cropX, cropY, cropW, cropH)) {
-                throw new IOException("frame pacer bind failed");
+            if (directVdMode) {
+                // API < 32: hand the encoder input surface straight to the VirtualDisplay.
+                encoder.start();
+                generation++;
+                configSentForGen = false;
+                virtualDisplay = projection.createVirtualDisplay("LeanMirror", vdW, vdH, vdDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, encHandler);
+            } else {
+                GlPacer p = new GlPacer(vdW, vdH, encoderFps, pacerListener);
+                if (!p.start()) throw new IOException("frame pacer init failed");
+                if (!p.bindEncoder(inputSurface, encW, encH, cropX, cropY, cropW, cropH)) {
+                    throw new IOException("frame pacer bind failed");
+                }
+                pacer = p;
+                Surface vdSurface = p.getInputSurface();
+                if (vdSurface == null) throw new IOException("frame pacer surface missing");
+                encoder.start();
+                p.setDrawingEnabled(true);
+                generation++;
+                configSentForGen = false;
+                virtualDisplay = projection.createVirtualDisplay("LeanMirror", vdW, vdH, vdDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, vdSurface, null, encHandler);
             }
-            pacer = p;
-            Surface vdSurface = p.getInputSurface();
-            if (vdSurface == null) throw new IOException("frame pacer surface missing");
-            encoder.start();
-            p.setDrawingEnabled(true);
-            generation++;
-            configSentForGen = false;
-            virtualDisplay = projection.createVirtualDisplay("LeanMirror", vdW, vdH, vdDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, vdSurface, null, encHandler);
             if (listener != null) {
                 listener.onVideoStatus(encW + "x" + encH + " @ " + encoderFps + " fps");
             }
@@ -572,7 +609,12 @@ public final class VideoEncoder {
             computeTargetSize(newContentW, newContentH);
             MediaCodec newEncoder = createAndConfigureEncoder();
             Surface newSurface = newEncoder.createInputSurface();
-            if (fixedVdMode) {
+            if (directVdMode) {
+                // Legacy direct mode: start the new encoder and point the VirtualDisplay at its
+                // input surface (resize + setSurface on the main thread).
+                newEncoder.start();
+                applyVirtualDisplayResize(vdW, vdH, vdDpi, newSurface);
+            } else if (fixedVdMode) {
                 GlPacer p = pacer;
                 if (p == null) throw new IOException("pacer not running");
                 if (!p.bindEncoder(newSurface, encW, encH, cropX, cropY, cropW, cropH)) {

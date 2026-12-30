@@ -12,6 +12,8 @@ public final class MirrorProto {
 
     public static final String DISCOVER_MSG = "LEANMIRROR/1 DISCOVER\n";
     public static final String HERE_PREFIX = "LEANMIRROR/1 HERE ";
+    /** Intent extra: ask MainActivity to start casting to this host (remote drag-and-drop). */
+    public static final String EXTRA_CAST_TO = "cast_to";
 
     public static final byte[] VIDEO_MAGIC = {'L', 'M', 'V', '1'};
     public static final byte[] AUDIO_MAGIC = {'L', 'M', 'A', '2'};

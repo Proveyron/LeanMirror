@@ -24,6 +24,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -59,6 +60,9 @@ import com.leanhome.mirror.tv.MirrorServer;
 
 import java.io.File;
 import java.net.DatagramPacket;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -113,6 +117,8 @@ public class MainActivity extends Activity {
     private static final int COL_DIM = 0xFF6F86A4;
     private static final int COL_ACCENT = 0xFF6FA8FF;
     private static final int COL_STROKE = 0x22FFFFFF;
+    /** Green corner dot marking this device's own card in the grid. */
+    private static final int COL_LOCAL_DOT = 0xFF22C55E;
 
     /**
      * Single global corner radius (dp) shared by every rounded surface in the app: cards, text
@@ -173,12 +179,26 @@ public class MainActivity extends Activity {
         String model;
         String type;
         long lastSeen;
+        boolean local;
     }
 
     private final Map<String, Device> devices = new LinkedHashMap<>();
     private HandlerThread discoveryThread;
     private Handler discoveryHandler;
     private volatile boolean discovering = false;
+
+    // Drag-and-drop orchestration: drag a device card onto another card to make the dragged
+    // device cast to the target device (works for local and remote devices).
+    private final Map<View, Device> deviceCards = new LinkedHashMap<>();
+    private View draggingCard;
+    private Device draggingDevice;
+    private TextView dragGhost;
+    private Device dragTargetDevice;
+    private View dragTargetCard;
+    private Device remoteDragSource;
+    private View remoteDragCard;
+    private boolean pendingGridRebuild;
+    private int touchSlop = 24;
 
     // ---- sender / preferences ----
     private final List<String> appLabels = new ArrayList<>();
@@ -285,12 +305,16 @@ public class MainActivity extends Activity {
         ReceiverService.ensureStarted(this);
         buildUi();
         if (isTv) applyImmersive();
+        touchSlop = Math.max(8, Math.round(getResources().getDisplayMetrics().density * 8f));
+        handleCastIntent(getIntent());
+        publishDevices(new ArrayList<Device>());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent != null) setIntent(intent);
+        if (handleCastIntent(intent)) return;
         if (intent != null && intent.getBooleanExtra(EXTRA_SHOW_RECEIVER, false)) {
             syncReceiverState();
         }
@@ -363,6 +387,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     localIp = findLocalIp();
                     updateLocalDeviceLabels();
+                    publishDevices(new ArrayList<Device>());
                     updateRunningUi();
                     refreshAccessibilityUi();
                     updateScaleChipStyles();
@@ -713,14 +738,17 @@ public class MainActivity extends Activity {
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         gearButton = makeIconButton(R.drawable.ic_settings, getString(R.string.settings_cd));
+        // Same box and glyph size as the "Atualizar" (refresh) icon button in the grid header.
+        gearButton.setPadding(dp(7), dp(7), dp(7), dp(7));
         gearButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openSettings();
             }
         });
-        LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+        LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         gearLp.leftMargin = dp(10);
+        gearLp.gravity = Gravity.CENTER_VERTICAL;
         header.addView(gearButton, gearLp);
         pane.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1267,6 +1295,7 @@ public class MainActivity extends Activity {
         hideKeyboard();
         nameEdit.clearFocus();
         updateLocalDeviceLabels();
+        publishDevices(new ArrayList<Device>());
         Toast.makeText(this, R.string.name_saved_toast, Toast.LENGTH_SHORT).show();
     }
 
@@ -1303,6 +1332,7 @@ public class MainActivity extends Activity {
     private void rebuildDeviceGrid() {
         if (deviceRows == null) return;
         deviceRows.removeAllViews();
+        deviceCards.clear();
         List<Device> list = new ArrayList<>(devices.values());
         Collections.sort(list, new java.util.Comparator<Device>() {
             @Override
@@ -1340,29 +1370,51 @@ public class MainActivity extends Activity {
     }
 
     private View makeDeviceCard(final Device d) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(10), dp(14), dp(10), dp(12));
-        card.setMinimumHeight(dp(150));
+        // Root is a FrameLayout so the local-device green dot can sit in the top-right corner on
+        // top of the regular vertical card content.
+        final FrameLayout card = new FrameLayout(this);
         card.setBackground(focusableBg(COL_CARD, COL_CARD_PRESSED, 0xFF16325A, COL_STROKE, COL_ACCENT));
         card.setClickable(true);
         card.setFocusable(true);
-        attachOkKey(card);
+        card.setMinimumHeight(dp(150));
+        deviceCards.put(card, d);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(10), dp(14), dp(10), dp(12));
+        content.setMinimumHeight(dp(150));
+        card.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String model = d.model != null && !d.model.trim().isEmpty()
+                ? d.model.trim() : getString(R.string.device_model_unknown);
+        if (d.local) model = model + " \u2022 " + getString(R.string.device_this_one);
+        card.setContentDescription(d.name + ", " + d.host + ", " + model);
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (remoteDragSource != null) {
+                    Device src = remoteDragSource;
+                    cancelRemoteDrag();
+                    if (d.host.equals(src.host)) {
+                        showToast(getString(R.string.toast_drag_same), 2000);
+                        return;
+                    }
+                    orchestrateCast(src, d);
+                    return;
+                }
+                if (d.local) return; // clicking this device itself does nothing
                 startCastTo(d.host, d.name);
             }
         });
-        String model = d.model != null && !d.model.trim().isEmpty()
-                ? d.model.trim() : getString(R.string.device_model_unknown);
-        card.setContentDescription(d.name + ", " + d.host + ", " + model);
+        attachCardKeys(card, d);
+        attachCardTouch(card, d);
 
         DeviceGlyphView glyph = new DeviceGlyphView(this, d.type);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(58), dp(58));
         glp.gravity = Gravity.CENTER_HORIZONTAL;
-        card.addView(glyph, glp);
+        content.addView(glyph, glp);
 
         TextView name = tv(d.name, 14, Color.WHITE, true);
         name.setGravity(Gravity.CENTER);
@@ -1371,7 +1423,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nameLp.topMargin = dp(10);
-        card.addView(name, nameLp);
+        content.addView(name, nameLp);
 
         TextView ip = tv(d.host, 12, 0xFF9CC4FF, false);
         ip.setGravity(Gravity.CENTER);
@@ -1380,7 +1432,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ipLp.topMargin = dp(3);
-        card.addView(ip, ipLp);
+        content.addView(ip, ipLp);
 
         TextView modelView = tv(model, 11, COL_DIM, false);
         modelView.setGravity(Gravity.CENTER);
@@ -1389,8 +1441,310 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mlp.topMargin = dp(3);
-        card.addView(modelView, mlp);
+        content.addView(modelView, mlp);
+
+        if (d.local) {
+            // Small green dot in the corner of this device's own card.
+            View dot = new View(this);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(COL_LOCAL_DOT);
+            dotBg.setStroke(Math.max(1, dp(2)), COL_CARD);
+            dot.setBackground(dotBg);
+            dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(13), dp(13));
+            dlp.gravity = Gravity.TOP | Gravity.END;
+            dlp.topMargin = dp(8);
+            dlp.rightMargin = dp(8);
+            card.addView(dot, dlp);
+        }
         return card;
+    }
+
+    // ---- drag-and-drop orchestration ----
+    private void attachCardKeys(final View card, final Device d) {
+        card.setOnKeyListener(new View.OnKeyListener() {
+            boolean longFired = false;
+            final Runnable longPress = new Runnable() {
+                @Override
+                public void run() {
+                    longFired = true;
+                    card.setPressed(false);
+                    enterRemoteDrag(d);
+                }
+            };
+
+            @Override
+            public boolean onKey(View view, int keyCode, KeyEvent event) {
+                if (!isOkKey(keyCode)) return false;
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0) {
+                        longFired = false;
+                        card.setPressed(true);
+                        card.removeCallbacks(longPress);
+                        card.postDelayed(longPress, 550L);
+                    }
+                    return true;
+                }
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    card.removeCallbacks(longPress);
+                    card.setPressed(false);
+                    if (!longFired) card.performClick();
+                    longFired = false;
+                    return true;
+                }
+                return true;
+            }
+        });
+    }
+
+    private void attachCardTouch(final View card, final Device d) {
+        final float[] down = new float[2];
+        final boolean[] moved = new boolean[1];
+        final boolean[] longFired = new boolean[1];
+        final Runnable longPress = new Runnable() {
+            @Override
+            public void run() {
+                longFired[0] = true;
+                card.setPressed(false);
+                enterRemoteDrag(d);
+            }
+        };
+        card.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        down[0] = ev.getRawX();
+                        down[1] = ev.getRawY();
+                        moved[0] = false;
+                        longFired[0] = false;
+                        card.setPressed(true);
+                        card.removeCallbacks(longPress);
+                        card.postDelayed(longPress, 550L);
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = ev.getRawX() - down[0];
+                        float dy = ev.getRawY() - down[1];
+                        if (!moved[0] && dx * dx + dy * dy > (float) touchSlop * touchSlop) {
+                            moved[0] = true;
+                            card.removeCallbacks(longPress);
+                            card.setPressed(false);
+                            if (remoteDragSource == null) {
+                                startTouchDrag(card, d, ev.getRawX(), ev.getRawY());
+                            }
+                        }
+                        if (draggingDevice != null && draggingCard == card) {
+                            updateTouchDrag(ev.getRawX(), ev.getRawY());
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        card.removeCallbacks(longPress);
+                        card.setPressed(false);
+                        if (draggingDevice != null && draggingCard == card) {
+                            endTouchDrag(ev.getRawX(), ev.getRawY(), true);
+                        } else if (!longFired[0] && !moved[0]) {
+                            card.performClick();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        card.removeCallbacks(longPress);
+                        card.setPressed(false);
+                        if (draggingDevice != null && draggingCard == card) {
+                            endTouchDrag(0f, 0f, false);
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private void startTouchDrag(View card, Device d, float rawX, float rawY) {
+        if (rootFrame == null || draggingDevice != null) return;
+        draggingDevice = d;
+        draggingCard = card;
+        dragTargetDevice = null;
+        dragTargetCard = null;
+        TextView ghost = tv(d.name, 14, Color.WHITE, true);
+        ghost.setPadding(dp(14), dp(9), dp(14), dp(9));
+        ghost.setBackground(rounded(0xEE12294A, 0xFF60A5FA));
+        ghost.setElevation(dp(12));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rootFrame.addView(ghost, lp);
+        dragGhost = ghost;
+        moveGhost(rawX, rawY);
+        highlightCard(card, true);
+    }
+
+    private void moveGhost(float rawX, float rawY) {
+        TextView g = dragGhost;
+        if (g == null || rootFrame == null) return;
+        int[] loc = new int[2];
+        rootFrame.getLocationOnScreen(loc);
+        g.setX(rawX - loc[0] - dp(40));
+        g.setY(rawY - loc[1] - dp(20));
+        g.bringToFront();
+    }
+
+    private void updateTouchDrag(float rawX, float rawY) {
+        moveGhost(rawX, rawY);
+        Device target = deviceAt(rawX, rawY, draggingCard);
+        if (target != dragTargetDevice) {
+            if (dragTargetCard != null) highlightCard(dragTargetCard, false);
+            dragTargetDevice = target;
+            dragTargetCard = target != null ? cardFor(target) : null;
+            if (dragTargetCard != null) highlightCard(dragTargetCard, true);
+        }
+    }
+
+    private void endTouchDrag(float rawX, float rawY, boolean drop) {
+        Device src = draggingDevice;
+        Device target = drop ? deviceAt(rawX, rawY, draggingCard) : null;
+        if (dragGhost != null && rootFrame != null) {
+            rootFrame.removeView(dragGhost);
+        }
+        dragGhost = null;
+        if (dragTargetCard != null) highlightCard(dragTargetCard, false);
+        if (draggingCard != null) highlightCard(draggingCard, false);
+        dragTargetCard = null;
+        dragTargetDevice = null;
+        draggingCard = null;
+        draggingDevice = null;
+        if (src != null && target != null) {
+            if (target.host.equals(src.host)) {
+                showToast(getString(R.string.toast_drag_same), 2000);
+            } else {
+                orchestrateCast(src, target);
+            }
+        }
+        finishDragRebuild();
+    }
+
+    private Device deviceAt(float rawX, float rawY, View exclude) {
+        int[] loc = new int[2];
+        for (Map.Entry<View, Device> e : deviceCards.entrySet()) {
+            View v = e.getKey();
+            if (v == exclude || v.getVisibility() != View.VISIBLE) continue;
+            v.getLocationOnScreen(loc);
+            if (rawX >= loc[0] && rawX <= loc[0] + v.getWidth()
+                    && rawY >= loc[1] && rawY <= loc[1] + v.getHeight()) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
+    private View cardFor(Device d) {
+        if (d == null) return null;
+        for (Map.Entry<View, Device> e : deviceCards.entrySet()) {
+            Device o = e.getValue();
+            if (o == d || (o.host != null && o.host.equals(d.host))) return e.getKey();
+        }
+        return null;
+    }
+
+    private void highlightCard(View card, boolean on) {
+        if (card == null) return;
+        card.setBackground(focusableBg(on ? 0xFF17335A : COL_CARD, COL_CARD_PRESSED,
+                on ? 0xFF1E4E8C : 0xFF16325A, on ? COL_ACCENT : COL_STROKE, COL_ACCENT));
+    }
+
+    private void enterRemoteDrag(Device d) {
+        if (d == null || remoteDragSource != null) return;
+        remoteDragSource = d;
+        remoteDragCard = cardFor(d);
+        highlightCard(remoteDragCard, true);
+        showToast(getString(R.string.toast_drag_hint, d.name), 4500);
+    }
+
+    private void cancelRemoteDrag() {
+        if (remoteDragCard != null) highlightCard(remoteDragCard, false);
+        remoteDragCard = null;
+        remoteDragSource = null;
+        finishDragRebuild();
+    }
+
+    private void cancelDrag() {
+        if (draggingDevice != null) endTouchDrag(0f, 0f, false);
+        if (remoteDragSource != null) cancelRemoteDrag();
+    }
+
+    private void finishDragRebuild() {
+        if (pendingGridRebuild) {
+            pendingGridRebuild = false;
+            rebuildDeviceGrid();
+        }
+    }
+
+    /** Sends a /cast request to the source device (or starts locally when source is this device). */
+    private void orchestrateCast(final Device source, final Device target) {
+        if (source == null || target == null) return;
+        if (source.host == null || target.host == null) return;
+        if (source.host.equals(target.host)) {
+            showToast(getString(R.string.toast_drag_same), 2000);
+            return;
+        }
+        if (source.local) {
+            startCastTo(target.host, target.name);
+            return;
+        }
+        showToast(getString(R.string.toast_cast_request_sent, source.name, target.name), 2500);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = sendCastRequest(source.host, target.host);
+                if (!ok) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showToast(getString(R.string.toast_cast_request_failed, source.name), 3000);
+                        }
+                    });
+                }
+            }
+        }, "LeanMirrorCastRequest").start();
+    }
+
+    private static boolean sendCastRequest(String sourceHost, String targetHost) {
+        HttpURLConnection c = null;
+        try {
+            String url = "http://" + sourceHost + ":" + MirrorProto.HTTP_PORT + "/cast?host="
+                    + URLEncoder.encode(targetHost, "UTF-8");
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(2500);
+            c.setReadTimeout(2500);
+            c.setRequestMethod("GET");
+            int code = c.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** Handles a remote /cast request delivered through MainActivity's intent. */
+    private boolean handleCastIntent(Intent intent) {
+        if (intent == null) return false;
+        String host = intent.getStringExtra(MirrorProto.EXTRA_CAST_TO);
+        if (host == null || host.trim().isEmpty()) return false;
+        intent.removeExtra(MirrorProto.EXTRA_CAST_TO);
+        final String target = host.trim();
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                if (MirrorService.running) {
+                    showToast(getString(R.string.toast_stop_first), 2500);
+                } else {
+                    startCastTo(target, target);
+                }
+            }
+        }, 450L);
+        return true;
     }
 
     private void updateDeviceListUi() {
@@ -1641,7 +1995,34 @@ public class MainActivity extends Activity {
     private void publishDevices(List<Device> results) {
         long now = System.currentTimeMillis();
         boolean changed = false;
+        // This device is always part of the grid (so it can be dragged as a source or target).
+        String selfHost = localIp != null ? localIp : findLocalIp();
+        if (selfHost != null && !selfHost.isEmpty()) {
+            localIp = selfHost;
+            String selfName = receiverName != null && !receiverName.trim().isEmpty()
+                    ? receiverName
+                    : (Build.MODEL != null && !Build.MODEL.trim().isEmpty() ? Build.MODEL : "LeanMirror");
+            String selfModel = Build.MODEL == null ? "" : Build.MODEL.trim();
+            String selfType = ReceiverService.deviceType(this);
+            Device self = devices.get(selfHost);
+            if (self == null) {
+                self = new Device();
+                self.host = selfHost;
+                devices.put(selfHost, self);
+                changed = true;
+            }
+            if (!self.local || !equals(self.name, selfName) || !equals(self.model, selfModel)
+                    || !equals(self.type, selfType)) {
+                self.local = true;
+                self.name = selfName;
+                self.model = selfModel;
+                self.type = selfType;
+                changed = true;
+            }
+            self.lastSeen = now;
+        }
         for (Device d : results) {
+            if (isLocalHost(d.host)) continue; // keep the synthesized local entry
             Device old = devices.get(d.host);
             if (old == null) {
                 d.lastSeen = now;
@@ -1660,12 +2041,15 @@ public class MainActivity extends Activity {
         Iterator<Map.Entry<String, Device>> it = devices.entrySet().iterator();
         while (it.hasNext()) {
             Device d = it.next().getValue();
-            if (now - d.lastSeen > 9000) {
+            if (!d.local && now - d.lastSeen > 9000) {
                 it.remove();
                 changed = true;
             }
         }
-        if (changed) rebuildDeviceGrid();
+        if (changed) {
+            if (draggingDevice == null && remoteDragSource == null) rebuildDeviceGrid();
+            else pendingGridRebuild = true;
+        }
         updateDeviceListUi();
     }
 
@@ -2203,6 +2587,10 @@ public class MainActivity extends Activity {
         if (updateDialog != null) {
             // Back closes only cancelable update modals; a running download keeps the modal up.
             if (updateDialogCancelable) dismissUpdateDialog();
+            return;
+        }
+        if (draggingDevice != null || remoteDragSource != null) {
+            cancelDrag();
             return;
         }
         if (settingsOpen) {

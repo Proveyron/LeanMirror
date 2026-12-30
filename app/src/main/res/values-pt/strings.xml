@@ -160,4 +160,12 @@
     <string name="local_ip_format">IP: %1$s</string>
     <string name="local_model_format">Modelo: %1$s</string>
     <string name="update_section">Atualiza\u00e7\u00f5es</string>
+    <string name="device_this_one">este aparelho</string>
+    <string name="toast_drag_hint">Segure OK / arraste %1$s at\u00e9 o aparelho de destino</string>
+    <string name="toast_cast_request_sent">Pedido enviado: %1$s \u2192 %2$s</string>
+    <string name="toast_cast_request_failed">N\u00e3o foi poss\u00edvel falar com %1$s</string>
+    <string name="toast_drag_same">Escolha outro aparelho</string>
+    <string name="notif_cast_channel">Pedidos de transmiss\u00e3o</string>
+    <string name="notif_cast_title">Pedido de transmiss\u00e3o</string>
+    <string name="notif_cast_text">Toque para transmitir para %1$s</string>
 </resources>

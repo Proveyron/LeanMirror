@@ -20,9 +20,10 @@ import java.net.Socket;
  */
 public final class SenderHttpServer {
 
-    /** Control requests from the phone (HTTP thread): scale changes. */
+    /** Control requests from the phone/other devices (HTTP thread): scale changes, remote cast. */
     public interface ControlCallback {
         void onScaleRequested(int mode);
+        void onCastRequested(String host);
     }
 
     private final Context ctx;
@@ -126,6 +127,27 @@ public final class SenderHttpServer {
                 sendText(out, "200 OK", "text/plain", "OK");
             } else {
                 sendText(out, "400 Bad Request", "text/plain", "bad mode");
+            }
+        } else if (path.equals("/cast")) {
+            // Remote orchestration (drag-and-drop in another LeanMirror instance):
+            // /cast?host=<target-ip> asks THIS device to start casting to <target-ip>.
+            String host = null;
+            for (String kv : query.split("&")) {
+                if (kv.startsWith("host=")) {
+                    try {
+                        host = java.net.URLDecoder.decode(kv.substring(5), "UTF-8");
+                    } catch (Throwable ignored) {
+                        host = kv.substring(5);
+                    }
+                }
+            }
+            if (host != null) host = host.trim();
+            if (host != null && !host.isEmpty() && host.length() <= 64
+                    && host.matches("[A-Za-z0-9\\.\\-:]+")) {
+                if (callback != null) callback.onCastRequested(host);
+                sendText(out, "200 OK", "text/plain", "OK");
+            } else {
+                sendText(out, "400 Bad Request", "text/plain", "bad host");
             }
         } else if (path.equals("/LeanMirror.apk") || path.equals("/leancast.apk")) {
             InputStream in = null;
