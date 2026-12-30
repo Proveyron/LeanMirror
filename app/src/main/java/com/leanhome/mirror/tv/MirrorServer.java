@@ -22,7 +22,8 @@ import java.nio.charset.StandardCharsets;
  * Network entry point for LeanMirror on the TV:
  *  - UDP 47810 discovery responder
  *  - TCP 47811 H.264 video stream -> MirrorVideoRenderer
- *  - TCP 47812 PCM audio stream -> MirrorAudioPlayer
+ *  - TCP 47812 Opus audio handshake + TCP-fallback packets -> MirrorAudioPlayer
+ *  - UDP 47813 Opus audio + FEC packets -> MirrorAudioPlayer
  *  - HTTP 8080 sender APK download (see SenderHttpServer)
  */
 public final class MirrorServer {
@@ -308,7 +309,8 @@ public final class MirrorServer {
         try {
             ServerSocket ss = new ServerSocket();
             ss.setReuseAddress(true);
-            ss.setReceiveBufferSize(8 * 1024);
+            // Opus over TCP is only the fallback path; keep a real window for VBR bursts.
+            ss.setReceiveBufferSize(64 * 1024);
             ss.bind(new InetSocketAddress(MirrorProto.AUDIO_PORT), 2);
             audioServer = ss;
             while (running) {
@@ -316,22 +318,31 @@ public final class MirrorServer {
                 try {
                     s.setTcpNoDelay(true);
                     DataInputStream in = new DataInputStream(s.getInputStream());
-                    byte[] magic = new byte[4];
-                    in.readFully(magic);
+                    byte[] hdr = new byte[MirrorProto.AUDIO_HEADER_SIZE];
+                    in.readFully(hdr);
                     for (int i = 0; i < 4; i++) {
-                        if (magic[i] != MirrorProto.AUDIO_MAGIC[i]) throw new IOException("bad audio magic");
+                        if (hdr[i] != MirrorProto.AUDIO_MAGIC[i]) throw new IOException("bad audio magic");
                     }
-                    int version = in.readUnsignedByte();
-                    int lowLatency = in.readUnsignedByte(); // 1 = gaming / low-latency mode
-                    in.readUnsignedShort();
-                    int sampleRate = in.readInt();
-                    int channels = in.readUnsignedShort();
-                    int bits = in.readUnsignedShort();
-                    if (version != 1 || sampleRate != MirrorAudioPlayer.SAMPLE_RATE
-                            || channels != MirrorAudioPlayer.CHANNELS || bits != 16) {
-                        throw new IOException("unsupported audio header " + sampleRate + "/" + channels + "/" + bits);
+                    java.nio.ByteBuffer hb = java.nio.ByteBuffer.wrap(hdr).order(java.nio.ByteOrder.BIG_ENDIAN);
+                    int version = hb.get(4) & 0xFF;
+                    int flags = hb.get(5) & 0xFF;
+                    int sampleRate = hb.getInt(8);
+                    int channels = hb.getShort(12) & 0xFFFF;
+                    int bits = hb.getShort(14) & 0xFFFF;
+                    int bitrate = hb.getInt(16);
+                    int sessionId = hb.getInt(20);
+                    if (version != MirrorProto.AUDIO_VERSION || sampleRate != MirrorProto.SAMPLE_RATE
+                            || channels != MirrorProto.CHANNELS || bits != 16
+                            || bitrate <= 0 || bitrate > 510000) {
+                        throw new IOException("unsupported audio header " + version + " " + sampleRate
+                                + "/" + channels + "/" + bits + " " + bitrate);
                     }
-                    audioPlayer.start(s, lowLatency != 0);
+                    boolean lowLatency = (flags & MirrorProto.AUDIO_FLAG_LOW_LATENCY) != 0;
+                    audioPlayer.start(s, lowLatency, sessionId);
+                    // Receiver is ready (UDP audio socket bound): let the sender start streaming.
+                    OutputStream ack = s.getOutputStream();
+                    ack.write('K');
+                    ack.flush();
                 } catch (Throwable t) {
                     try {
                         s.close();

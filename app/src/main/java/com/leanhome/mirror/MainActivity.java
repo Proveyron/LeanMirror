@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
@@ -56,7 +55,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.leanhome.mirror.tv.LatencyDebugOverlay;
 import com.leanhome.mirror.tv.MirrorServer;
 
 import java.io.File;
@@ -132,7 +130,6 @@ public class MainActivity extends Activity {
     private boolean isTv = false;
     private boolean started = false;
     private boolean resumed = false;
-    private boolean debugOverlayEnabled = false;
 
     // ---- root / panes ----
     private FrameLayout rootFrame;
@@ -203,7 +200,6 @@ public class MainActivity extends Activity {
     // ---- receiver / session ----
     private FrameLayout tvPane;
     private SurfaceView surfaceView;
-    private LatencyDebugOverlay latencyDebug;
     private TextView toastView;
     private Surface outputSurface;
     private int outputW = 0, outputH = 0;
@@ -258,7 +254,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("leanmirror", MODE_PRIVATE);
         isTv = detectTvDevice();
-        debugOverlayEnabled = isDebuggable() && prefs.getBoolean("debug_latency_overlay", true);
         if (!MirrorService.running) {
             // Clear a media mute marked by a previous cast that was killed mid-session.
             AudioCapture.restoreStaleMute(getApplicationContext());
@@ -296,19 +291,9 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent != null) setIntent(intent);
-        if (isDebuggable() && intent != null && intent.hasExtra("debug_overlay")) {
-            prefs.edit().putBoolean("debug_latency_overlay",
-                    intent.getBooleanExtra("debug_overlay", true)).apply();
-            recreate();
-            return;
-        }
         if (intent != null && intent.getBooleanExtra(EXTRA_SHOW_RECEIVER, false)) {
             syncReceiverState();
         }
-    }
-
-    private boolean isDebuggable() {
-        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     private boolean detectTvDevice() {
@@ -1202,13 +1187,6 @@ public class MainActivity extends Activity {
         });
         pane.addView(surfaceView);
 
-        if (debugOverlayEnabled) {
-            latencyDebug = new LatencyDebugOverlay(this);
-            latencyDebug.setVisibility(View.GONE);
-            pane.addView(latencyDebug, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        }
-
         toastView = tv("", 15, Color.WHITE, true);
         toastView.setGravity(Gravity.CENTER);
         toastView.setPadding(dp(20), dp(10), dp(20), dp(10));
@@ -2075,10 +2053,6 @@ public class MainActivity extends Activity {
         if (tvPane != null) tvPane.setVisibility(st ? View.VISIBLE : View.GONE);
         if (settingsPane != null) {
             settingsPane.setVisibility(!st && settingsOpen ? View.VISIBLE : View.GONE);
-        }
-        if (latencyDebug != null) {
-            latencyDebug.setVisibility(st ? View.VISIBLE : View.GONE);
-            latencyDebug.setRunning(st);
         }
         if (st && tvPane != null) tvPane.requestFocus();
     }

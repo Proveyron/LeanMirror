@@ -72,15 +72,12 @@ public final class MirrorVideoRenderer {
         final int len;
         final long ptsUs;
         final boolean keyframe;
-        long recvNs;
-        long queueNs;
 
-        FrameMsg(byte[] data, int len, long ptsUs, boolean keyframe, long recvNs) {
+        FrameMsg(byte[] data, int len, long ptsUs, boolean keyframe) {
             this.data = data;
             this.len = len;
             this.ptsUs = ptsUs;
             this.keyframe = keyframe;
-            this.recvNs = recvNs;
         }
     }
 
@@ -177,16 +174,6 @@ public final class MirrorVideoRenderer {
     private long lastReleaseNs = 0;
 
     private volatile boolean lowLatencyMode = false;
-
-    // Temporary latency telemetry (debug builds): logs pipeline averages once per second.
-    public static volatile long lastDecodeReleaseNs = 0L;
-    // Pipeline telemetry is compiled in but only emitted when log.tag.LMLatency=DEBUG is set
-    // (adb shell setprop log.tag.LMLatency DEBUG). Release devices stay silent with zero overhead.
-    private static final boolean LATENCY_LOG = android.util.Log.isLoggable("LMLatency", android.util.Log.DEBUG);
-    private final ArrayDeque<FrameMsg> latInflight = new ArrayDeque<>();
-    private long latFrames = 0, latRecvQueue = 0, latQueueOut = 0, latRecvOut = 0;
-    private long latLastLogNs = 0;
-    private long movieAvCount = 0, movieAvLeadNs = 0, movieLastLogNs = 0;
 
     // Stalled-sender watchdog: if the socket is open but no frame header/data arrives for 6 s,
     // drop the session so the receiver returns to the home page instead of showing a frozen frame.
@@ -362,7 +349,7 @@ public final class MirrorVideoRenderer {
                     lastFrameRecvNs = recvNs;
                     lowLatencyMode = (flags & MirrorProto.FLAG_LOW_LATENCY) != 0;
                     FrameMsg fm = new FrameMsg(payload, (int) size, ptsUs,
-                            (flags & MirrorProto.FLAG_KEYFRAME) != 0, recvNs);
+                            (flags & MirrorProto.FLAG_KEYFRAME) != 0);
                     codecHandler.obtainMessage(MSG_FRAME, fm).sendToTarget();
                 }
             }
@@ -495,10 +482,8 @@ public final class MirrorVideoRenderer {
                     continue;
                 }
                 buf.put(fm.data, 0, fm.len);
-                fm.queueNs = System.nanoTime();
                 codec.queueInputBuffer(idx, 0, fm.len, fm.ptsUs,
                         fm.keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
-                if (LATENCY_LOG) latInflight.addLast(fm);
             } catch (Throwable t) {
                 if (listener != null) listener.onVideoError(String.valueOf(t.getMessage()));
             } finally {
@@ -544,30 +529,6 @@ public final class MirrorVideoRenderer {
                         } catch (Throwable ignored) {
                         }
                         return;
-                    }
-                    if (LATENCY_LOG) {
-                        long nowNs = System.nanoTime();
-                        FrameMsg fm = latInflight.pollFirst();
-                        if (fm != null) {
-                            latRecvQueue += fm.queueNs - fm.recvNs;
-                            latQueueOut += nowNs - fm.queueNs;
-                            latRecvOut += nowNs - fm.recvNs;
-                            latFrames++;
-                        }
-                        if (latLastLogNs == 0) latLastLogNs = nowNs;
-                        if (nowNs - latLastLogNs >= 1_000_000_000L && latFrames > 0) {
-                            float fps = latFrames * 1e9f / (nowNs - latLastLogNs);
-                            android.util.Log.d("LMLatency",
-                                    String.format(java.util.Locale.US,
-                                            "video n=%d fps=%.1f recv->queue=%.1fms queue->out=%.1fms recv->out=%.1fms pending=%d lowLat=%s",
-                                            latFrames, fps,
-                                            latRecvQueue / 1e6f / latFrames,
-                                            latQueueOut / 1e6f / latFrames,
-                                            latRecvOut / 1e6f / latFrames,
-                                            pendingInput.size(), lowLatencyMode));
-                            latFrames = 0; latRecvQueue = 0; latQueueOut = 0; latRecvOut = 0;
-                            latLastLogNs = nowNs;
-                        }
                     }
                     // Movie mode is audio-clocked (scheduleRender holds frames until 16 ms before
                     // their audio time); game mode renders immediately without consulting audio.
@@ -726,26 +687,8 @@ public final class MirrorVideoRenderer {
                 continue;
             }
             try {
-                long relNow = System.nanoTime();
-                if (LATENCY_LOG && audioClock != null && r.ptsUs > 0) {
-                    long audioTv = audioClock.tvTimeForPtsUs(r.ptsUs);
-                    if (audioTv != Long.MIN_VALUE) {
-                        movieAvLeadNs += audioTv - relNow;
-                        movieAvCount++;
-                    }
-                }
-                lastDecodeReleaseNs = relNow;
                 r.codec.releaseOutputBuffer(r.bufferIndex, true);
                 lastReleaseNs = System.nanoTime();
-                if (LATENCY_LOG && movieAvCount > 0) {
-                    if (movieLastLogNs == 0) movieLastLogNs = lastReleaseNs;
-                    if (lastReleaseNs - movieLastLogNs >= 1_000_000_000L) {
-                        android.util.Log.d("LMLatencyAV", String.format(java.util.Locale.US,
-                                "av lowLat=%s n=%d videoLeadVsAudio=%.1fms",
-                                lowLatencyMode, movieAvCount, movieAvLeadNs / 1e6f / movieAvCount));
-                        movieAvCount = 0; movieAvLeadNs = 0; movieLastLogNs = lastReleaseNs;
-                    }
-                }
             } catch (Throwable t) {
                 // Decoder was recreated while this buffer was waiting; ignore.
             }

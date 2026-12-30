@@ -96,11 +96,6 @@ public final class MirrorGlRenderer {
     private boolean texMatrixValid = false;
     private boolean initialized = false;
 
-    // Temporary latency telemetry (debug builds).
-    private static final boolean LATENCY_LOG = android.util.Log.isLoggable("LMLatency", android.util.Log.DEBUG);
-    private volatile long glAvailNs = 0L;
-    private long glFrames = 0, glAvailToDraw = 0, glDrawSwap = 0, glReleaseToSwap = 0, glLastLogNs = 0;
-
     public MirrorGlRenderer(Listener listener) {
         this.listener = listener;
         quadBuf = ByteBuffer.allocateDirect(QUAD.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -221,7 +216,6 @@ public final class MirrorGlRenderer {
             @Override
             public void onFrameAvailable(SurfaceTexture surfaceTexture) {
                 // Coalesce: one pending draw is enough; doFrame() latches the newest frame.
-                glAvailNs = System.nanoTime();
                 handler.removeMessages(MSG_FRAME);
                 handler.sendEmptyMessage(MSG_FRAME);
             }
@@ -267,7 +261,6 @@ public final class MirrorGlRenderer {
             st.setOnFrameAvailableListener(new SurfaceTexture.OnFrameAvailableListener() {
                 @Override
                 public void onFrameAvailable(SurfaceTexture surfaceTexture) {
-                    glAvailNs = System.nanoTime();
                     handler.removeMessages(MSG_FRAME);
                     handler.sendEmptyMessage(MSG_FRAME);
                 }
@@ -432,8 +425,6 @@ public final class MirrorGlRenderer {
         if (!initialized) return;
         SurfaceTexture st = surfaceTexture;
         if (st == null) return;
-        long tStart = System.nanoTime();
-        long avail = glAvailNs;
         try {
             st.updateTexImage();
             st.getTransformMatrix(texMatrix);
@@ -443,26 +434,6 @@ public final class MirrorGlRenderer {
         }
         if (windowSurface != EGL14.EGL_NO_SURFACE) {
             drawLocked();
-        }
-        if (LATENCY_LOG) {
-            long tEnd = System.nanoTime();
-            long rel = MirrorVideoRenderer.lastDecodeReleaseNs;
-            if (avail > 0 && tStart >= avail) {
-                glAvailToDraw += tStart - avail;
-                glDrawSwap += tEnd - tStart;
-                if (rel > 0 && tEnd >= rel) glReleaseToSwap += tEnd - rel;
-                glFrames++;
-            }
-            if (glLastLogNs == 0) glLastLogNs = tEnd;
-            if (tEnd - glLastLogNs >= 1_000_000_000L && glFrames > 0) {
-                android.util.Log.d("LMLatencyGL", String.format(java.util.Locale.US,
-                        "gl n=%d fps=%.1f avail->draw=%.1fms draw+swap=%.1fms decodeRelease->swap=%.1fms",
-                        glFrames, glFrames * 1e9f / (tEnd - glLastLogNs),
-                        glAvailToDraw / 1e6f / glFrames, glDrawSwap / 1e6f / glFrames,
-                        glReleaseToSwap / 1e6f / glFrames));
-                glFrames = 0; glAvailToDraw = 0; glDrawSwap = 0; glReleaseToSwap = 0;
-                glLastLogNs = tEnd;
-            }
         }
     }
 

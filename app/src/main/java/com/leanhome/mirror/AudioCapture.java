@@ -7,24 +7,33 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
-import android.media.AudioManager;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
 import android.os.Build;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 
 /**
- * Captures the phone's internal media audio with Android's standard MediaProjection
- * AudioPlaybackCapture (the user just accepts the normal screen-capture + audio permission
- * prompts) and streams raw 48 kHz stereo PCM16 to the TV. No ADB helper, shell daemon or
- * developer-options permission is needed.
+ * Captures the device's media audio with MediaProjection AudioPlaybackCapture (standard Android
+ * consent, no helper/ADB), encodes it to Opus at 192 kbps (48 kHz stereo) and streams it to the
+ * receiver. Audio packets travel over UDP with a 3+2 erasure code (FEC); if the receiver's UDP
+ * acknowledgement does not arrive quickly the stream automatically falls back to the same packets
+ * over the audio TCP socket.
  *
  * AudioPlaybackCapture captures before stream volume is applied, so the app mutes the phone's
  * media stream (ADJUST_MUTE: a separate mute flag, never a volume write) for the whole session
@@ -33,7 +42,10 @@ import java.nio.ByteOrder;
  */
 public final class AudioCapture {
     private static final int SAMPLE_RATE = MirrorProto.SAMPLE_RATE;
-    private static final int CHUNK_FRAMES = SAMPLE_RATE / 200; // 5 ms = 240 frames (lower capture latency)
+    private static final int FRAME_FRAMES = MirrorProto.AUDIO_PACKET_FRAMES; // 20 ms = 960 frames
+    private static final int FRAME_BYTES = FRAME_FRAMES * 4;
+    private static final int BITRATE = MirrorProto.AUDIO_BITRATE;
+    private static final long UDP_ACK_TIMEOUT_NS = 700_000_000L;
 
     public interface Listener {
         void onAudioStatus(String message);
@@ -43,6 +55,9 @@ public final class AudioCapture {
     private final Context ctx;
     private final MediaProjection projection;
     private final OutputStream out;
+    private final InetAddress localAddr;
+    private final InetAddress targetAddr;
+    private final int sessionId;
     private final Listener listener;
     private final Object sendLock = new Object();
 
@@ -63,10 +78,29 @@ public final class AudioCapture {
     private long framesCaptured = 0;
     private volatile String mode = "";
 
-    public AudioCapture(Context ctx, MediaProjection projection, OutputStream out, Listener listener) {
+    // Network state (owned by the capture thread except udpAcked, written by the ack reader).
+    private DatagramSocket udpSocket;
+    private Thread udpAckThread;
+    private volatile boolean udpAcked = false;
+    private volatile boolean useTcpFallback = false;
+    private long firstUdpSendNs = 0L;
+    private int seqCounter = 0;
+
+    // FEC block assembly (3 data packets, then 2 parity packets).
+    private final byte[][] blockData = new byte[AudioFec.DATA_SHARDS][];
+    private final int[] blockLen = new int[AudioFec.DATA_SHARDS];
+    private final long[] blockPts = new long[AudioFec.DATA_SHARDS];
+    private int blockCount = 0;
+
+    public AudioCapture(Context ctx, MediaProjection projection, OutputStream out,
+                        InetAddress localAddr, InetAddress targetAddr, int sessionId,
+                        Listener listener) {
         this.ctx = ctx.getApplicationContext();
         this.projection = projection;
         this.out = out;
+        this.localAddr = localAddr;
+        this.targetAddr = targetAddr;
+        this.sessionId = sessionId;
         this.listener = listener;
     }
 
@@ -218,7 +252,7 @@ public final class AudioCapture {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // MediaProjection AudioPlaybackCapture (pre-volume; phone speaker stays muted by mutePhoneMedia)
+    // MediaProjection AudioPlaybackCapture -> Opus -> UDP/FEC (TCP fallback)
     // ---------------------------------------------------------------------------------------------
     private void captureLoop() {
         mutePhoneMedia();
@@ -230,14 +264,16 @@ public final class AudioCapture {
                 if (listener != null) listener.onAudioError(String.valueOf(t.getMessage()));
             }
         } finally {
-            restorePhoneMedia();
             running = false;
+            closeUdp();
+            restorePhoneMedia();
         }
     }
 
     @SuppressLint("MissingPermission")
     private void runProjectionMode() {
         AudioRecord rec = null;
+        MediaCodec encoder = null;
         boolean stereo = true;
         try {
             AudioPlaybackCaptureConfiguration cfg = new AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -257,19 +293,36 @@ public final class AudioCapture {
             record = rec;
             rec.startRecording();
             if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                throw new IllegalStateException("AudioRecord not recording, state=" + rec.getRecordingState());
+                throw new IllegalStateException("AudioRecord not recording");
             }
-            if (listener != null) listener.onAudioStatus("audio " + mode);
 
-            byte[] inBuf = new byte[CHUNK_FRAMES * (stereo ? 4 : 2)];
-            byte[] pcm = new byte[CHUNK_FRAMES * 4];
-            byte[] hdr = new byte[12];
+            try {
+                openUdp();
+            } catch (Throwable t) {
+                // UDP unavailable: the TCP fallback still carries the same Opus packets.
+                closeUdp();
+                useTcpFallback = true;
+            }
+
+            MediaFormat fmt = MediaFormat.createAudioFormat("audio/opus", SAMPLE_RATE, 2);
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
+            fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, FRAME_BYTES * 2);
+            encoder = MediaCodec.createEncoderByType("audio/opus");
+            encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            encoder.start();
+
+            if (listener != null) listener.onAudioStatus("audio opus " + mode);
+
+            byte[] inBuf = new byte[FRAME_FRAMES * (stereo ? 4 : 2)];
+            byte[] pcm = new byte[FRAME_BYTES];
             AudioTimestamp ts = new AudioTimestamp();
             long tsFrame = -1;
             long tsNs = 0;
             boolean hasTs = false;
             long lastTsCall = 0;
             int chunks = 0;
+            ArrayDeque<Long> pendingPts = new ArrayDeque<>();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
             while (running) {
                 int need = inBuf.length;
@@ -281,11 +334,11 @@ public final class AudioCapture {
                 }
                 if (!running) break;
                 long chunkStartFrame = framesCaptured;
-                framesCaptured += CHUNK_FRAMES;
+                framesCaptured += FRAME_FRAMES;
 
                 // Refresh the capture timestamp mapping every ~80 ms (or until we get one).
                 long now = System.nanoTime();
-                if (!hasTs || chunks % 8 == 0 || now - lastTsCall > 180_000_000L) {
+                if (!hasTs || chunks % 4 == 0 || now - lastTsCall > 180_000_000L) {
                     lastTsCall = now;
                     try {
                         int r = rec.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC);
@@ -301,7 +354,6 @@ public final class AudioCapture {
                 if (hasTs) {
                     ptsNs = tsNs + (chunkStartFrame - tsFrame) * 1_000_000_000L / SAMPLE_RATE;
                 } else {
-                    // Conservative fallback: chunk was captured shortly before read() returned.
                     ptsNs = System.nanoTime() - 25_000_000L;
                 }
                 long ptsUs = ptsNs / 1000L;
@@ -310,30 +362,27 @@ public final class AudioCapture {
                     System.arraycopy(inBuf, 0, pcm, 0, pcm.length);
                 } else {
                     // Duplicate mono samples to both channels.
-                    for (int i = 0, o = 0; i < CHUNK_FRAMES * 2 && o + 3 < pcm.length; i += 2, o += 4) {
+                    for (int i = 0, o = 0; i < FRAME_FRAMES * 2 && o + 3 < pcm.length; i += 2, o += 4) {
                         pcm[o] = inBuf[i];
                         pcm[o + 1] = inBuf[i + 1];
                         pcm[o + 2] = inBuf[i];
                         pcm[o + 3] = inBuf[i + 1];
                     }
                 }
-                ByteBuffer hb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN);
-                hb.putLong(ptsUs);
-                hb.putInt(CHUNK_FRAMES);
-                synchronized (sendLock) {
-                    try {
-                        out.write(hdr);
-                        out.write(pcm);
-                        out.flush();
-                    } catch (IOException e) {
-                        if (!failed) {
-                            failed = true;
-                            if (listener != null) listener.onAudioError(ctx.getString(R.string.err_connection_lost));
-                        }
-                        break;
+
+                int inIdx = encoder.dequeueInputBuffer(20_000L);
+                if (inIdx >= 0) {
+                    ByteBuffer ib = encoder.getInputBuffer(inIdx);
+                    if (ib != null) {
+                        ib.clear();
+                        ib.put(pcm, 0, FRAME_BYTES);
+                        encoder.queueInputBuffer(inIdx, 0, FRAME_BYTES, ptsUs, 0);
+                        pendingPts.addLast(ptsUs);
                     }
                 }
+                drainEncoder(encoder, pendingPts, info);
                 chunks++;
+                checkUdpFallback();
             }
         } catch (Throwable t) {
             if (running && !failed) {
@@ -342,13 +391,258 @@ public final class AudioCapture {
             }
         } finally {
             running = false;
+            if (encoder != null) {
+                try {
+                    encoder.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    encoder.release();
+                } catch (Throwable ignored) {
+                }
+            }
             if (rec != null) {
                 try {
                     rec.stop();
                 } catch (Throwable ignored) {
                 }
             }
+            closeUdp();
         }
+    }
+
+    private void drainEncoder(MediaCodec encoder, ArrayDeque<Long> pendingPts, MediaCodec.BufferInfo info) {
+        while (true) {
+            int outIdx;
+            try {
+                outIdx = encoder.dequeueOutputBuffer(info, 0);
+            } catch (Throwable t) {
+                return;
+            }
+            if (outIdx >= 0) {
+                try {
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                        continue;
+                    }
+                    if (info.size > 0) {
+                        ByteBuffer ob = encoder.getOutputBuffer(outIdx);
+                        if (ob != null) {
+                            byte[] payload = new byte[info.size];
+                            ob.position(info.offset);
+                            ob.limit(info.offset + info.size);
+                            ob.get(payload);
+                            Long queuedPts = pendingPts.pollFirst();
+                            long ptsUs = queuedPts != null ? queuedPts : info.presentationTimeUs;
+                            int samples = MirrorProto.opusPacketSamples(payload, 0, payload.length);
+                            sendDataPacket(ptsUs, payload, payload.length, samples);
+                        }
+                    }
+                } finally {
+                    try {
+                        encoder.releaseOutputBuffer(outIdx, false);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    private void openUdp() throws IOException {
+        DatagramSocket ds = new DatagramSocket(null);
+        ds.setReuseAddress(true);
+        ds.setReceiveBufferSize(16 * 1024);
+        if (localAddr != null) ds.bind(new InetSocketAddress(localAddr, 0));
+        else ds.bind(new InetSocketAddress(0));
+        ds.connect(targetAddr, MirrorProto.AUDIO_UDP_PORT);
+        ds.setSoTimeout(100);
+        udpSocket = ds;
+        udpAckThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                byte[] buf = new byte[32];
+                DatagramSocket s = udpSocket;
+                while (running && !useTcpFallback && s != null) {
+                    try {
+                        DatagramPacket p = new DatagramPacket(buf, buf.length);
+                        s.receive(p);
+                        if (p.getLength() >= 8
+                                && buf[0] == 'L' && buf[1] == 'M' && buf[2] == 'U' && buf[3] == '2'
+                                && readIntBE(buf, 4) == sessionId) {
+                            udpAcked = true;
+                        }
+                    } catch (SocketTimeoutException ignored) {
+                    } catch (Throwable t) {
+                        break;
+                    }
+                }
+            }
+        }, "LeanMirrorAudioAck");
+        udpAckThread.start();
+    }
+
+    private void closeUdp() {
+        DatagramSocket s = udpSocket;
+        udpSocket = null;
+        if (s != null) {
+            try {
+                s.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void checkUdpFallback() {
+        if (useTcpFallback || udpAcked) return;
+        long first = firstUdpSendNs;
+        if (first != 0L && System.nanoTime() - first > UDP_ACK_TIMEOUT_NS) {
+            useTcpFallback = true;
+            closeUdp();
+        }
+    }
+
+    private void sendDataPacket(long ptsUs, byte[] payload, int len, int samples) {
+        int seq = seqCounter++;
+        if (useTcpFallback) {
+            sendTcpPacket(payload, len, ptsUs, seq, samples, 0);
+            resetBlock();
+            return;
+        }
+        boolean sentUdp = sendUdpPacket(payload, len, ptsUs, seq, samples, 0);
+        if (!sentUdp) {
+            resetBlock();
+            return;
+        }
+        // Collect data packets for FEC; parity follows the third data packet.
+        if (blockCount < AudioFec.DATA_SHARDS) {
+            blockData[blockCount] = payload;
+            blockLen[blockCount] = len;
+            blockPts[blockCount] = ptsUs;
+            blockCount++;
+        }
+        if (blockCount == AudioFec.DATA_SHARDS) {
+            sendFecBlock(seq - AudioFec.DATA_SHARDS + 1);
+            resetBlock();
+        }
+        checkUdpFallback();
+    }
+
+    private void sendFecBlock(int baseSeq) {
+        if (useTcpFallback) return;
+        int maxLen = 0;
+        for (int i = 0; i < AudioFec.DATA_SHARDS; i++) {
+            if (blockLen[i] > maxLen) maxLen = blockLen[i];
+        }
+        byte[] p0 = new byte[maxLen];
+        byte[] p1 = new byte[maxLen];
+        AudioFec.encode(blockData[0], blockLen[0], blockData[1], blockLen[1],
+                blockData[2], blockLen[2], p0, p1, maxLen);
+        for (int parity = 0; parity < AudioFec.PARITY_SHARDS; parity++) {
+            byte[] payload = new byte[AudioFec.PREFIX_BYTES + maxLen];
+            putShortBE(payload, 0, blockLen[0]);
+            putShortBE(payload, 2, blockLen[1]);
+            putShortBE(payload, 4, blockLen[2]);
+            putLongBE(payload, 6, blockPts[0]);
+            putLongBE(payload, 14, blockPts[1]);
+            putLongBE(payload, 22, blockPts[2]);
+            System.arraycopy(parity == 0 ? p0 : p1, 0, payload, AudioFec.PREFIX_BYTES, maxLen);
+            int flags = MirrorProto.AUDIO_PACKET_FLAG_FEC
+                    | (parity << MirrorProto.AUDIO_PACKET_PARITY_SHIFT);
+            sendUdpPacket(payload, payload.length, 0L, baseSeq, 0, flags);
+        }
+    }
+
+    private void resetBlock() {
+        blockCount = 0;
+        for (int i = 0; i < AudioFec.DATA_SHARDS; i++) {
+            blockData[i] = null;
+            blockLen[i] = 0;
+            blockPts[i] = 0L;
+        }
+    }
+
+    private byte[] buildHeader(long ptsUs, int seq, int samples, int flags) {
+        byte[] hdr = new byte[MirrorProto.AUDIO_PACKET_HEADER_SIZE];
+        putIntBE(hdr, 0, sessionId);
+        putIntBE(hdr, 4, seq);
+        putLongBE(hdr, 8, ptsUs);
+        putShortBE(hdr, 16, samples);
+        putShortBE(hdr, 18, flags);
+        return hdr;
+    }
+
+    /** Sends one datagram over UDP; switches to TCP fallback on socket failure. */
+    private boolean sendUdpPacket(byte[] payload, int len, long ptsUs, int seq, int samples, int flags) {
+        DatagramSocket s = udpSocket;
+        if (s == null) {
+            useTcpFallback = true;
+            sendTcpPacket(payload, len, ptsUs, seq, samples, flags);
+            return false;
+        }
+        byte[] hdr = buildHeader(ptsUs, seq, samples, flags);
+        byte[] dg = new byte[hdr.length + len];
+        System.arraycopy(hdr, 0, dg, 0, hdr.length);
+        System.arraycopy(payload, 0, dg, hdr.length, len);
+        try {
+            if (firstUdpSendNs == 0L) firstUdpSendNs = System.nanoTime();
+            s.send(new DatagramPacket(dg, dg.length));
+            return true;
+        } catch (Throwable t) {
+            useTcpFallback = true;
+            closeUdp();
+            if ((flags & MirrorProto.AUDIO_PACKET_FLAG_FEC) == 0) {
+                sendTcpPacket(payload, len, ptsUs, seq, samples, flags);
+            }
+            return false;
+        }
+    }
+
+    private void sendTcpPacket(byte[] payload, int len, long ptsUs, int seq, int samples, int flags) {
+        byte[] hdr = buildHeader(ptsUs, seq, samples, flags);
+        synchronized (sendLock) {
+            try {
+                out.write((len >> 8) & 0xFF);
+                out.write(len & 0xFF);
+                out.write(hdr);
+                out.write(payload, 0, len);
+                out.flush();
+            } catch (IOException e) {
+                if (!failed) {
+                    failed = true;
+                    if (listener != null) listener.onAudioError(ctx.getString(R.string.err_connection_lost));
+                }
+                running = false;
+            }
+        }
+    }
+
+    private static void putIntBE(byte[] b, int off, int v) {
+        b[off] = (byte) (v >>> 24);
+        b[off + 1] = (byte) (v >>> 16);
+        b[off + 2] = (byte) (v >>> 8);
+        b[off + 3] = (byte) v;
+    }
+
+    private static void putShortBE(byte[] b, int off, int v) {
+        b[off] = (byte) (v >>> 8);
+        b[off + 1] = (byte) v;
+    }
+
+    private static void putLongBE(byte[] b, int off, long v) {
+        b[off] = (byte) (v >>> 56);
+        b[off + 1] = (byte) (v >>> 48);
+        b[off + 2] = (byte) (v >>> 40);
+        b[off + 3] = (byte) (v >>> 32);
+        b[off + 4] = (byte) (v >>> 24);
+        b[off + 5] = (byte) (v >>> 16);
+        b[off + 6] = (byte) (v >>> 8);
+        b[off + 7] = (byte) v;
+    }
+
+    private static int readIntBE(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16)
+                | ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
     }
 
     @SuppressLint("MissingPermission")
@@ -361,9 +655,9 @@ public final class AudioCapture {
                     .setChannelMask(channelMask)
                     .build();
             int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelMask, AudioFormat.ENCODING_PCM_16BIT);
-            if (minBuf <= 0) minBuf = 960 * 4;
-            // Use the smallest buffer the device supports (instead of 40 ms) to cut capture latency.
-            int bufBytes = Math.max(minBuf, CHUNK_FRAMES * 4 * 2);
+            if (minBuf <= 0) minBuf = 3840;
+            // Two Opus frames of capture buffer: enough for a 20 ms read without starving.
+            int bufBytes = Math.max(minBuf, FRAME_BYTES * 2);
             AudioRecord rec = new AudioRecord.Builder()
                     .setAudioPlaybackCaptureConfig(cfg)
                     .setAudioFormat(fmt)

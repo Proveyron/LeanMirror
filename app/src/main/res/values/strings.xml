@@ -109,7 +109,6 @@
     <string name="mirror_waiting_title">Waiting for the phone\u2026</string>
     <string name="mirror_waiting_hint">Open LeanMirror on the phone and tap Cast</string>
     <string name="mirror_footer_left_format">%1$s  \u2022  LeanMirror 3.0</string>
-    <string name="mirror_footer_right">1080p60  \u2022  PCM</string>
     <string name="mirror_connected_hint">Connected \u2022 %1$s\nClick/OK: tap \u2022 hold click/OK + move: drag \u2022 QWERTY types \u2022 BACK: phone back</string>
     <string name="mirror_rotate_hint">Rotate the phone to landscape for fullscreen</string>
     <string name="tv_volume_toast">Volume: %1$d%%</string>

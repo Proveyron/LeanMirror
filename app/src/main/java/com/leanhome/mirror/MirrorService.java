@@ -166,6 +166,9 @@ public final class MirrorService extends Service {
 
     private void startMirroring(int resultCode, Intent data, String host, int bitrateMbps,
                                 boolean highLatency, boolean audioEnabled, int scaleMode) {
+        InetAddress localAddr = null;
+        InetAddress targetAddr = null;
+        int audioSessionId = 0;
         try {
             if (stopRequested) return;
             keepScreenAwake();
@@ -197,11 +200,11 @@ public final class MirrorService extends Service {
             };
             mp.registerCallback(projectionCallback, mainHandler);
 
-            InetAddress targetAddr = InetAddress.getByName(host);
+            targetAddr = InetAddress.getByName(host);
             // Bind the stream sockets to the local interface that owns the TV's subnet (home Wi-Fi
             // wlan0, or the phone hotspot ap0 in 5G router mode), so traffic does not try to leave
             // through the default 5G/cellular network.
-            InetAddress localAddr = localAddressFor(targetAddr);
+            localAddr = localAddressFor(targetAddr);
             videoSocket = new Socket();
             if (localAddr != null) videoSocket.bind(new InetSocketAddress(localAddr, 0));
             videoSocket.connect(new InetSocketAddress(targetAddr, MirrorProto.VIDEO_PORT), 6000);
@@ -214,7 +217,8 @@ public final class MirrorService extends Service {
                 if (localAddr != null) audioSocket.bind(new InetSocketAddress(localAddr, 0));
                 audioSocket.connect(new InetSocketAddress(targetAddr, MirrorProto.AUDIO_PORT), 6000);
                 audioSocket.setTcpNoDelay(true);
-                audioSocket.setSendBufferSize(16 * 1024);
+                // Fallback framing only; the primary audio path is UDP.
+                audioSocket.setSendBufferSize(64 * 1024);
             }
             videoOut = new BufferedOutputStream(videoSocket.getOutputStream(), 128 * 1024);
             if (audioSocket != null) {
@@ -231,14 +235,23 @@ public final class MirrorService extends Service {
             videoOut.write(vh.array());
             videoOut.flush();
             if (audioOut != null) {
-                java.nio.ByteBuffer ah = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.BIG_ENDIAN);
-                // Byte 5 of the audio header is the low-latency flag (1 = low latency/games,
-                // 0 = high latency/movies with deep sync buffers on the TV).
-                ah.put(MirrorProto.AUDIO_MAGIC).put((byte) 1)
-                        .put((byte) (highLatency ? 0 : 1)).putShort((short) 0)
-                        .putInt(MirrorProto.SAMPLE_RATE).putShort((short) MirrorProto.CHANNELS).putShort((short) 16);
+                audioSessionId = (int) (System.nanoTime() ^ (long) (Math.random() * 0xFFFFFFFFL));
+                if (audioSessionId == 0) audioSessionId = 1;
+                java.nio.ByteBuffer ah = java.nio.ByteBuffer.allocate(MirrorProto.AUDIO_HEADER_SIZE)
+                        .order(java.nio.ByteOrder.BIG_ENDIAN);
+                // Byte 5 of the audio header carries the mode: bit 0 = low latency (games).
+                ah.put(MirrorProto.AUDIO_MAGIC).put((byte) MirrorProto.AUDIO_VERSION)
+                        .put((byte) (highLatency ? 0 : MirrorProto.AUDIO_FLAG_LOW_LATENCY)).putShort((short) 0)
+                        .putInt(MirrorProto.SAMPLE_RATE).putShort((short) MirrorProto.CHANNELS)
+                        .putShort((short) 16).putInt(MirrorProto.AUDIO_BITRATE).putInt(audioSessionId);
                 audioOut.write(ah.array());
                 audioOut.flush();
+                // The receiver binds its UDP audio socket before answering 'K'. Only then does the
+                // capture pipeline start, so no initial Opus frames are lost.
+                audioSocket.setSoTimeout(4000);
+                int ack = audioSocket.getInputStream().read();
+                audioSocket.setSoTimeout(0);
+                if (ack != 'K') throw new IllegalStateException("audio handshake rejected");
             }
         } catch (Throwable t) {
             reportError(getString(R.string.err_connect, host, String.valueOf(t.getMessage())));
@@ -276,7 +289,8 @@ public final class MirrorService extends Service {
             });
             videoEncoder.start();
             if (audioOut != null) {
-                audioCapture = new AudioCapture(this, projection, audioOut, new AudioCapture.Listener() {
+                audioCapture = new AudioCapture(this, projection, audioOut, localAddr, targetAddr,
+                        audioSessionId, new AudioCapture.Listener() {
                     @Override
                     public void onAudioStatus(String message) {
                     }

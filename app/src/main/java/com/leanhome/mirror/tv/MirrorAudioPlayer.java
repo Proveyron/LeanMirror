@@ -1,85 +1,132 @@
 package com.leanhome.mirror.tv;
 
+import com.leanhome.mirror.AudioFec;
 import com.leanhome.mirror.MirrorProto;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
 import android.os.Build;
+
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
- * Plays the raw PCM16 stream sent by the LeanMirror phone app.
+ * Receiver audio engine for LeanMirror v2.
  *
- * Audio is the master clock for A/V sync in Movie mode: every chunk carries the phone capture
- * timestamp (us) and is written to a low-latency AudioTrack. A periodic query of
- * AudioTrack.getTimestamp() maps the phone timestamp timeline directly onto this TV's
- * CLOCK_MONOTONIC, so the movie renderer can display each frame exactly when its matching audio
- * is audible.
+ * The sender encodes media audio to Opus (192 kbps, 48 kHz stereo) and sends 20 ms packets over
+ * UDP, protected by a 3+2 FEC block (any two missing packets in a block are rebuilt). If UDP is
+ * unavailable, the same packets arrive framed over the audio TCP socket.
  *
- * Both modes use the HAL low-latency performance path (the TV's AudioTrack minimum is 2052 frames /
- * ~42.75 ms) with a full startup prefill written BEFORE AudioTrack.play() so the track never starts
- * dry (no startup underruns):
- *  - Movie: STABILITY + 1:1 audio sync. Generous 200 ms track buffer and 150 ms prebuffer absorb
- *    network jitter and TV CPU hiccups; latency is secondary to zero underruns and stable sync.
- *  - Game: MINIMUM LATENCY. 100 ms track buffer and 60 ms prebuffer, paired with immediate video
- *    rendering (MirrorVideoRenderer does not wait for the audio clock/anchor in game mode; slight
- *    audio desync is acceptable).
+ * Audio is the master clock in Movie mode: each decoded Opus packet carries the phone capture
+ * timestamp (us), and AudioTrack.getTimestamp() maps that timeline onto this device's
+ * CLOCK_MONOTONIC so the movie renderer can show each frame when its matching audio is audible.
  *
- * Network jitter and capture bursts are absorbed by an app-side queue so chunks are not constantly
- * dropped; backlog above 40 ms is shed silently whenever the oldest queued chunk is digital silence,
- * and stale pre-roll is trimmed at playback start. Clock anchor corrections are rate-limited so
- * the movie video glides instead of jumping.
+ *  - Movie: stability + 1:1 audio sync. Deeper jitter target (110 ms), 200 ms track buffer and
+ *    150 ms prefill absorb network/TV hiccups.
+ *  - Game: minimum latency. 45 ms jitter target, 100 ms track buffer and 85 ms prefill, paired
+ *    with immediate video rendering.
+ *
+ * Missing/late packets are concealed with a short fade of the last decoded frame instead of
+ * letting AudioTrack run dry, so packet loss becomes a small, bounded audio artifact while the
+ * track never underruns. A track-fill feedback resampler compensates phone/TV clock drift.
  */
 public final class MirrorAudioPlayer {
 
-    public static final int SAMPLE_RATE = 48000;
+    public static final int SAMPLE_RATE = MirrorProto.SAMPLE_RATE;
     public static final int CHANNELS = 2;
-    public static final int FRAME_BYTES = CHANNELS * 2; // PCM16
+    private static final int FRAME_BYTES = CHANNELS * 2; // PCM16
 
-    // MOVIE = stability + 1:1 audio-clock A/V sync. A 200 ms AudioTrack buffer with a 150 ms
-    // prefill (written before play()) gave zero underruns at 60 fps / 30 Mbps in earlier 60 fps
-    // measurements and tolerates TV/network stalls; latency up to ~500 ms is acceptable here.
-    private static final int MOVIE_AUDIO_BUFFER_MS = 200;
+    // MOVIE = stability + 1:1 audio-clock A/V sync.
+    private static final int MOVIE_TRACK_BUFFER_MS = 200;
     private static final int MOVIE_PREBUFFER_MS = 150;
-    // GAME = minimum latency. 100 ms buffer with a 60 ms prefill is the lowest measured setting
-    // that stayed underrun-free at 60 fps; the video path renders immediately without waiting for
-    // the audio clock/anchor (slight audio desync acceptable).
-    private static final int GAME_AUDIO_BUFFER_MS = 100;
-    private static final int GAME_PREBUFFER_MS = 60;
-    /** Extra wait beyond the prebuffer target before starting with whatever chunks arrived. */
-    private static final int PREBUFFER_WAIT_GRACE_MS = 120;
-    /** Burst absorption cap for the app-side queue (no drops below this). */
-    private static final int MAX_QUEUED_MS = 300;
-    /** Backlog above this is shed one chunk at a time while the oldest chunk is silent. */
-    private static final int SILENCE_TRIM_MS = 40;
-    /** Peak amplitude (abs, out of 32768) considered digital silence for trimming. */
-    private static final int SILENCE_PEAK = 24;
-    /**
-     * Slow drain after a hiccup left a latency backlog: above HIGH start shedding one 5 ms chunk
-     * every 1.5 s (0.33 % splice, inaudible) until the backlog is back below LOW.
-     */
-    private static final int DRAIN_HIGH_MS = 120;
-    private static final int DRAIN_LOW_MS = 70;
-    private static final long DRAIN_INTERVAL_NS = 1_500_000_000L;
+    private static final int MOVIE_JITTER_MS = 110;
+    private static final int MOVIE_RECOVER_GRACE_MS = 60;
 
+    // GAME = minimum latency.
+    private static final int GAME_TRACK_BUFFER_MS = 100;
+    private static final int GAME_PREBUFFER_MS = 85;
+    private static final int GAME_JITTER_MS = 45;
+    private static final int GAME_RECOVER_GRACE_MS = 35;
+
+    /** Extra wait beyond the prebuffer target before starting with whatever arrived. */
+    private static final int PREBUFFER_WAIT_GRACE_MS = 120;
     private static final int MAP_RING = 64;
+    private static final int UDP_BUFFER_BYTES = 2048;
+    private static final int MAX_OPUS_PACKET = 4000;
 
     public interface Listener {
         void onAudioDisconnected();
         void onAudioError(String message);
     }
 
-    private static final class Chunk {
-        long ptsUs;
-        int frames;
-        int peak;
-        byte[] data;
+    private static final class Frame {
+        final int seq;
+        final long ptsUs;
+        final int samples;
+        final byte[] payload;
+        final long arrivalNs;
+
+        Frame(int seq, long ptsUs, int samples, byte[] payload, long arrivalNs) {
+            this.seq = seq;
+            this.ptsUs = ptsUs;
+            this.samples = samples;
+            this.payload = payload;
+            this.arrivalNs = arrivalNs;
+        }
+    }
+
+    private static final class FecBlock {
+        final int base;
+        final byte[][] data = new byte[AudioFec.DATA_SHARDS][];
+        final byte[][] parity = new byte[AudioFec.PARITY_SHARDS][];
+
+        FecBlock(int base) {
+            this.base = base;
+        }
+    }
+
+    private static final class PcmChunk {
+        final byte[] data;
+        final int frames;
+        final long ptsUs;
+
+        PcmChunk(byte[] data, int frames, long ptsUs) {
+            this.data = data;
+            this.frames = frames;
+            this.ptsUs = ptsUs;
+        }
+    }
+
+    private static final class Decoded {
+        final byte[] pcm;
+        final int frames;
+        final long ptsUs;
+
+        Decoded(byte[] pcm, int frames, long ptsUs) {
+            this.pcm = pcm;
+            this.frames = frames;
+            this.ptsUs = ptsUs;
+        }
     }
 
     private static final class Mapping {
@@ -89,44 +136,65 @@ public final class MirrorAudioPlayer {
     }
 
     private final Listener listener;
-    private final Object queueLock = new Object();
+    private final Object lock = new Object(); // frames, FEC blocks, scheduler
+    private final Object pcmLock = new Object(); // decoded PCM queue
     private final Object mapLock = new Object();
-    private final ArrayDeque<Chunk> queue = new ArrayDeque<>();
-    private final ArrayDeque<Chunk> chunkPool = new ArrayDeque<>(); // recyclable Chunk objects
-    private static final int CHUNK_POOL_MAX = 96;
+
+    private final TreeMap<Integer, Frame> frames = new TreeMap<>();
+    private final TreeMap<Integer, FecBlock> blocks = new TreeMap<>();
+    private final ArrayDeque<PcmChunk> pcmQueue = new ArrayDeque<>();
+    private long pcmQueuedFrames = 0;
+
+    private long nextSeq = -1;
+    private long nextReleaseNs = 0;
+    private long targetDelayNs = 0;
+    private long recoverGraceNs = 0;
+    private long nextConcealPtsUs = 0;
+
     private final Mapping[] mapRing = new Mapping[MAP_RING];
     private int mapHead = 0;
     private int mapCount = 0;
 
-    private volatile boolean running;
+    private volatile boolean running = false;
     private volatile boolean lowLatencyMode = false;
     private volatile boolean playbackStarted = false;
-    private volatile int desiredBufferMs = MOVIE_AUDIO_BUFFER_MS;
+    private volatile int desiredBufferMs = MOVIE_TRACK_BUFFER_MS;
     private volatile int desiredPrebufferMs = MOVIE_PREBUFFER_MS;
     private volatile Socket socket;
-    private volatile long queuedFrames = 0;
-    private volatile long firstChunkQueuedAtNs = 0;
+    private DatagramSocket udpSocket;
+    private int sessionId = 0;
+
+    private volatile InetAddress udpPeerAddr;
+    private volatile int udpPeerPort = 0;
+    private long firstUdpPacketNs = 0;
+    private long lastUdpAckNs = 0;
+    private int udpAcksSent = 0;
 
     private AudioTrack track;
-    private Thread readerThread;
+    private volatile MediaCodec decoder;
+    private int pcmOutputEncoding = AudioFormat.ENCODING_PCM_16BIT;
+    private int audioBufFrames = 0;
+
+    // Adaptive clock compensation: the sender capture clock and this TV's 48 kHz audio clock are
+    // independent crystals (a phone's playback-capture path can be off by several tenths of a
+    // percent). A proportional resampler keeps the total queued audio near the target cushion, so
+    // a slow sender cannot drain the track (underruns) and a fast sender cannot grow latency.
+    private volatile long writtenFramesForCushion = 0;
+    private volatile double trackFillSmoothed = 0;
+    private double targetTrackFrames = 0;
+    private static final double MAX_CLOCK_RESAMPLE = 0.02;
+    private static final double MAX_JITTER_CADENCE_ADJ = 0.015;
+
+    private Thread tcpThread;
+    private Thread udpThread;
+    private Thread schedulerThread;
     private Thread writerThread;
     private Thread clockThread;
-
 
     // Audio -> TV-monotonic clock anchor, published by clockThread.
     // Smoothed mapping: TV_time_ns = anchorOffsetNs + phonePts_us * 1000.
     private volatile boolean anchorValid = false;
     private volatile long anchorOffsetNs = 0;
-    private volatile long anchorHeadFrame = 0;
-    private volatile long anchorHeadPtsUs = 0;
-    private volatile long anchorHeadTvNs = 0;
-    private volatile boolean anchorFromTimestamp = false;
-    private long audioLogLastNs = 0;
-    private long audioUnderruns = 0;
-    private long audioWrittenFrames = 0;
-    private volatile int audioBufFrames = 0;
-    private volatile int audioMinBufFrames = 0;
-    private volatile long audioTsDeltaNs = 0;
 
     public MirrorAudioPlayer(Listener listener) {
         this.listener = listener;
@@ -143,59 +211,93 @@ public final class MirrorAudioPlayer {
     }
 
     /**
-     * Returns the TV CLOCK_MONOTONIC time (ns) at which audio carrying the given phone timestamp (us)
-     * should be audible, or Long.MIN_VALUE when no anchor is available yet.
+     * Returns the TV CLOCK_MONOTONIC time (ns) at which audio carrying the given phone timestamp
+     * (us) should be audible, or Long.MIN_VALUE when no anchor is available yet.
      */
     public long tvTimeForPtsUs(long ptsUs) {
         if (!anchorValid) return Long.MIN_VALUE;
         long t = anchorOffsetNs + ptsUs * 1000L;
         long now = System.nanoTime();
-        // Guard against wild timestamps (e.g. after reconnect with a different phone clock base).
         if (t - now > 2_000_000_000L || now - t > 5_000_000_000L) return Long.MIN_VALUE;
         return t;
     }
 
-    /** Attaches a freshly accepted audio socket. Any previous session is torn down first. */
-    public void start(Socket s) {
-        start(s, false);
-    }
-
-    public void start(Socket s, boolean lowLatency) {
+    /** Attaches a freshly accepted audio handshake. Any previous session is torn down first. */
+    public void start(Socket s, boolean lowLatency, int sessionId) {
         stop();
-        // Movie: 200 ms buffer / 150 ms prefill for stability + 1:1 audio-clock sync.
-        // Game: 100 ms buffer / 60 ms prefill for minimum latency with an underrun-free track.
-        // In both cases the prefill is written into the AudioTrack BEFORE play().
         lowLatencyMode = lowLatency;
+        this.sessionId = sessionId;
         playbackStarted = false;
-        desiredBufferMs = lowLatency ? GAME_AUDIO_BUFFER_MS : MOVIE_AUDIO_BUFFER_MS;
+        desiredBufferMs = lowLatency ? GAME_TRACK_BUFFER_MS : MOVIE_TRACK_BUFFER_MS;
         desiredPrebufferMs = lowLatency ? GAME_PREBUFFER_MS : MOVIE_PREBUFFER_MS;
-        int prebufferFrames = SAMPLE_RATE * desiredPrebufferMs / 1000;
+        targetDelayNs = (lowLatency ? GAME_JITTER_MS : MOVIE_JITTER_MS) * 1_000_000L;
+        recoverGraceNs = (lowLatency ? GAME_RECOVER_GRACE_MS : MOVIE_RECOVER_GRACE_MS) * 1_000_000L;
+        targetTrackFrames = desiredPrebufferMs * SAMPLE_RATE / 1000.0;
+        trackFillSmoothed = targetTrackFrames;
+        writtenFramesForCushion = 0;
         socket = s;
         running = true;
-        synchronized (queueLock) {
-            recycleQueueLocked();
-            chunkPool.clear();
-            queuedFrames = 0;
-            firstChunkQueuedAtNs = 0;
+        synchronized (lock) {
+            frames.clear();
+            blocks.clear();
+            nextSeq = -1;
+            nextReleaseNs = 0;
+            nextConcealPtsUs = 0;
+        }
+        synchronized (pcmLock) {
+            pcmQueue.clear();
+            pcmQueuedFrames = 0;
         }
         synchronized (mapLock) {
             mapHead = 0;
             mapCount = 0;
         }
         anchorValid = false;
-        prebufferFramesCurrent = prebufferFrames;
+        udpPeerAddr = null;
+        udpPeerPort = 0;
+        firstUdpPacketNs = 0;
+        lastUdpAckNs = 0;
+        udpAcksSent = 0;
+        bindUdp();
 
-        readerThread = new Thread(new Runnable() {
+        tcpThread = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
                 } catch (Throwable ignored) {
                 }
-                readerLoop();
+                tcpLoop();
             }
         }, "LeanMirrorAudioRx");
-        readerThread.start();
+        tcpThread.start();
+
+        if (udpSocket != null) {
+            udpThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+                    } catch (Throwable ignored) {
+                    }
+                    udpLoop();
+                }
+            }, "LeanMirrorAudioUdp");
+            udpThread.start();
+        }
+
+        schedulerThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+                } catch (Throwable ignored) {
+                }
+                schedulerLoop();
+            }
+        }, "LeanMirrorAudioDecode");
+        schedulerThread.start();
+
         writerThread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -207,6 +309,7 @@ public final class MirrorAudioPlayer {
             }
         }, "LeanMirrorAudioTx");
         writerThread.start();
+
         clockThread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -220,7 +323,17 @@ public final class MirrorAudioPlayer {
         clockThread.start();
     }
 
-    private volatile int prebufferFramesCurrent = SAMPLE_RATE * MOVIE_PREBUFFER_MS / 1000;
+    private void bindUdp() {
+        try {
+            DatagramSocket ds = new DatagramSocket(null);
+            ds.setReuseAddress(true);
+            ds.setReceiveBufferSize(128 * 1024);
+            ds.bind(new InetSocketAddress(MirrorProto.AUDIO_UDP_PORT));
+            udpSocket = ds;
+        } catch (Throwable t) {
+            udpSocket = null; // sender will fall back to TCP framing
+        }
+    }
 
     public void stop() {
         running = false;
@@ -232,15 +345,31 @@ public final class MirrorAudioPlayer {
             } catch (Throwable ignored) {
             }
         }
-        synchronized (queueLock) {
-            recycleQueueLocked();
-            queuedFrames = 0;
-            queueLock.notifyAll();
+        DatagramSocket ds = udpSocket;
+        udpSocket = null;
+        if (ds != null) {
+            try {
+                ds.close();
+            } catch (Throwable ignored) {
+            }
         }
-        joinQuietly(readerThread);
+        synchronized (lock) {
+            lock.notifyAll();
+        }
+        synchronized (pcmLock) {
+            pcmQueue.clear();
+            pcmQueuedFrames = 0;
+            pcmLock.notifyAll();
+        }
+        joinQuietly(tcpThread);
+        joinQuietly(udpThread);
+        joinQuietly(schedulerThread);
         joinQuietly(writerThread);
         joinQuietly(clockThread);
-        readerThread = writerThread = clockThread = null;
+        tcpThread = udpThread = schedulerThread = writerThread = clockThread = null;
+        MediaCodec dec = decoder;
+        decoder = null;
+        if (dec != null) closeDecoder(dec);
         AudioTrack t = track;
         track = null;
         if (t != null) {
@@ -255,6 +384,11 @@ public final class MirrorAudioPlayer {
             }
         }
         anchorValid = false;
+        playbackStarted = false;
+        synchronized (lock) {
+            frames.clear();
+            blocks.clear();
+        }
     }
 
     private static void joinQuietly(Thread t) {
@@ -266,137 +400,555 @@ public final class MirrorAudioPlayer {
         }
     }
 
-    // ---- chunk pool (reader/writer/stop all touch it under queueLock) ----
-    private Chunk obtainChunkLocked(int bytes) {
-        Chunk c = chunkPool.pollFirst();
-        if (c == null) c = new Chunk();
-        if (c.data == null || c.data.length < bytes) c.data = new byte[bytes];
-        c.ptsUs = 0;
-        c.frames = 0;
-        c.peak = 0;
-        return c;
-    }
-
-    private void recycleChunkLocked(Chunk c) {
-        if (c == null) return;
-        if (chunkPool.size() < CHUNK_POOL_MAX) chunkPool.addLast(c);
-    }
-
-    private void recycleQueueLocked() {
-        Chunk c;
-        while ((c = queue.pollFirst()) != null) recycleChunkLocked(c);
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // Reader: TCP -> bounded queue (no per-chunk heap churn: pooled Chunk + byte[])
-    // ---------------------------------------------------------------------------------------------
-    private void readerLoop() {
-        Socket s = socket;
+    private static void closeDecoder(MediaCodec dec) {
+        if (dec == null) return;
         try {
-            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 64 * 1024));
-            // Stream header was already validated by MirrorServer's accept loop.
-            byte[] hdr = new byte[MirrorProto.AUDIO_HEADER_SIZE];
-            final int maxQueued = SAMPLE_RATE * MAX_QUEUED_MS / 1000;
-            final int silenceTrimFrames = SAMPLE_RATE * SILENCE_TRIM_MS / 1000;
-            // Game mode: cap the app-side queue at 80 ms so TV audio stays in step with the
-            // low-latency video. Movie mode keeps the larger queue for jitter absorption.
-            final int gameMaxQueueFrames = SAMPLE_RATE * 80 / 1000;
-            final int drainHighFrames = SAMPLE_RATE * DRAIN_HIGH_MS / 1000;
-            final int drainLowFrames = SAMPLE_RATE * DRAIN_LOW_MS / 1000;
-            boolean draining = false;
-            long drainLastDropNs = 0;
+            dec.stop();
+        } catch (Throwable ignored) {
+        }
+        try {
+            dec.release();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Network ingress: UDP (primary) and TCP (fallback)
+    // ---------------------------------------------------------------------------------------------
+    private void udpLoop() {
+        DatagramSocket ds = udpSocket;
+        if (ds == null) return;
+        byte[] buf = new byte[UDP_BUFFER_BYTES];
+        while (running) {
+            try {
+                DatagramPacket p = new DatagramPacket(buf, buf.length);
+                ds.receive(p);
+                if (!running) break;
+                handlePacket(buf, p.getOffset(), p.getLength(), true, p.getAddress(), p.getPort());
+            } catch (SocketException se) {
+                break;
+            } catch (Throwable t) {
+                if (!running) break;
+            }
+        }
+    }
+
+    private void tcpLoop() {
+        Socket s = socket;
+        if (s == null) return;
+        try {
+            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 16 * 1024));
+            byte[] hdr = new byte[MirrorProto.AUDIO_PACKET_HEADER_SIZE];
             while (running) {
+                int payloadLen = in.readUnsignedShort();
+                if (payloadLen <= 0 || payloadLen > MAX_OPUS_PACKET) throw new IOException("bad audio frame " + payloadLen);
                 in.readFully(hdr);
-                long ptsUs = readLongBE(hdr, 0);
-                int frames = readIntBE(hdr, 8);
-                if (frames <= 0 || frames > SAMPLE_RATE * 2) {
-                    throw new IllegalStateException("bad audio chunk frames=" + frames);
-                }
-                int bytes = frames * FRAME_BYTES;
-                Chunk c;
-                synchronized (queueLock) {
-                    c = obtainChunkLocked(bytes);
-                }
-                in.readFully(c.data, 0, bytes);
-                int pk = 0;
-                byte[] data = c.data;
-                for (int i = 0; i + 1 < bytes; i += 2) {
-                    int v = (short) ((data[i] & 0xFF) | (data[i + 1] << 8));
-                    if (v < 0) v = -v;
-                    if (v > pk) pk = v;
-                }
-                c.ptsUs = ptsUs;
-                c.frames = frames;
-                c.peak = pk;
-                synchronized (queueLock) {
-                    if (firstChunkQueuedAtNs == 0) firstChunkQueuedAtNs = System.nanoTime();
-                    queue.addLast(c);
-                    queuedFrames += frames;
-                    // Shed latency silently while the backlog is above target and the oldest
-                    // chunks carry digital silence (pauses, UI idle, track gaps): inaudible.
-                    // Disabled during the startup prebuffer so the track starts with a full cushion.
-                    while (playbackStarted && queuedFrames > silenceTrimFrames && queue.size() > 1) {
-                        Chunk head = queue.peekFirst();
-                        if (head == null || head.peak > SILENCE_PEAK) break;
-                        queue.pollFirst();
-                        queuedFrames -= head.frames;
-                        recycleChunkLocked(head);
-                    }
-                    // Slow drain of leftover latency after a hiccup (one 5 ms splice per 1.5 s).
-                    long nowNs = System.nanoTime();
-                    if (lowLatencyMode) {
-                        // Game mode: keep the app-side audio queue bounded (<= 80 ms, including
-                        // the startup prebuffer) so TV audio stays in step with the low-latency
-                        // video. Any sustained backlog above that is shed from the oldest chunks.
-                        while (queuedFrames > gameMaxQueueFrames && queue.size() > 1) {
-                            Chunk old = queue.pollFirst();
-                            if (old == null) break;
-                            queuedFrames -= old.frames;
-                            recycleChunkLocked(old);
-                        }
-                    }
-                    if (draining) {
-                        if (queuedFrames <= drainLowFrames) draining = false;
-                    } else if (queuedFrames > drainHighFrames) {
-                        draining = true;
-                        drainLastDropNs = nowNs;
-                    }
-                    if (draining && queuedFrames > drainLowFrames && queue.size() > 1
-                            && nowNs - drainLastDropNs >= DRAIN_INTERVAL_NS) {
-                        Chunk old = queue.pollFirst();
-                        if (old != null) {
-                            queuedFrames -= old.frames;
-                            recycleChunkLocked(old);
-                        }
-                        drainLastDropNs = nowNs;
-                    }
-                    // Hard cap: only in extreme bursts; drop the oldest chunks.
-                    while (queuedFrames > maxQueued && queue.size() > 1) {
-                        Chunk old = queue.pollFirst();
-                        if (old == null) break;
-                        queuedFrames -= old.frames;
-                        recycleChunkLocked(old);
-                    }
-                    queueLock.notifyAll();
-                }
+                byte[] all = new byte[MirrorProto.AUDIO_PACKET_HEADER_SIZE + payloadLen];
+                System.arraycopy(hdr, 0, all, 0, hdr.length);
+                in.readFully(all, hdr.length, payloadLen);
+                handlePacket(all, 0, all.length, false, null, 0);
             }
         } catch (EOFException eof) {
         } catch (Throwable t) {
-            if (running) {
-                if (listener != null) listener.onAudioError(String.valueOf(t.getMessage()));
+            if (running && !(t instanceof SocketException)) {
+                // fall through to disconnect notification
             }
         } finally {
             if (running && socket == s && listener != null) listener.onAudioDisconnected();
         }
     }
 
+    private void handlePacket(byte[] buf, int off, int len, boolean fromUdp, InetAddress addr, int port) {
+        if (len < MirrorProto.AUDIO_PACKET_HEADER_SIZE) return;
+        ByteBuffer bb = ByteBuffer.wrap(buf, off, len).order(ByteOrder.BIG_ENDIAN);
+        if (bb.getInt(0) != sessionId) return;
+        int seq = bb.getInt(4);
+        long ptsUs = bb.getLong(8);
+        int samples = bb.getShort(16) & 0xFFFF;
+        int flags = bb.getShort(18) & 0xFFFF;
+        int payloadOff = off + MirrorProto.AUDIO_PACKET_HEADER_SIZE;
+        int payloadLen = len - MirrorProto.AUDIO_PACKET_HEADER_SIZE;
+        if (payloadLen <= 0 || payloadLen > MAX_OPUS_PACKET || samples > SAMPLE_RATE) return;
+        long now = System.nanoTime();
+        boolean ackPending = false;
+        synchronized (lock) {
+            if (!running) return;
+            if (fromUdp) {
+                if (udpPeerAddr == null || !udpPeerAddr.equals(addr) || udpPeerPort != port) {
+                    udpPeerAddr = addr;
+                    udpPeerPort = port;
+                    udpAcksSent = 0;
+                    firstUdpPacketNs = now;
+                }
+                if (udpAcksSent < 4 || (now - firstUdpPacketNs < 1_500_000_000L
+                        && now - lastUdpAckNs > 300_000_000L)) {
+                    ackPending = true;
+                    udpAcksSent++;
+                    lastUdpAckNs = now;
+                }
+            }
+            if ((flags & MirrorProto.AUDIO_PACKET_FLAG_FEC) != 0) {
+                int parity = (flags >> MirrorProto.AUDIO_PACKET_PARITY_SHIFT) & 3;
+                if (parity >= AudioFec.PARITY_SHARDS) return;
+                FecBlock b = blocks.get(seq);
+                if (b == null) {
+                    b = new FecBlock(seq);
+                    blocks.put(seq, b);
+                }
+                if (b.parity[parity] == null) {
+                    b.parity[parity] = Arrays.copyOfRange(buf, payloadOff, payloadOff + payloadLen);
+                    tryRecoverLocked(b, now);
+                }
+            } else {
+                if (nextSeq >= 0 && seq < nextSeq) {
+                    return;
+                }
+                if (!frames.containsKey(seq)) {
+                    int s = samples > 0 ? samples : MirrorProto.opusPacketSamples(buf, payloadOff, payloadLen);
+                    frames.put(seq, new Frame(seq, ptsUs, s,
+                            Arrays.copyOfRange(buf, payloadOff, payloadOff + payloadLen), now));
+                }
+                int base = seq - Math.floorMod(seq, AudioFec.DATA_SHARDS);
+                int slot = Math.floorMod(seq, AudioFec.DATA_SHARDS);
+                FecBlock b = blocks.get(base);
+                if (b == null) {
+                    b = new FecBlock(base);
+                    blocks.put(base, b);
+                }
+                if (b.data[slot] == null) {
+                    b.data[slot] = Arrays.copyOfRange(buf, payloadOff, payloadOff + payloadLen);
+                    tryRecoverLocked(b, now);
+                }
+                pruneBlocksLocked();
+                lock.notifyAll();
+            }
+        }
+        if (ackPending) sendUdpAck(addr, port);
+    }
+
+    /** Called with lock held. Rebuilds any missing data shards of a block once enough arrived. */
+    private void tryRecoverLocked(FecBlock b, long now) {
+        byte[] ref = b.parity[0] != null ? b.parity[0] : b.parity[1];
+        if (ref == null || ref.length < AudioFec.PREFIX_BYTES) return;
+        int[] lens = new int[AudioFec.DATA_SHARDS];
+        long[] pts = new long[AudioFec.DATA_SHARDS];
+        for (int i = 0; i < AudioFec.DATA_SHARDS; i++) {
+            int l = ((ref[i * 2] & 0xFF) << 8) | (ref[i * 2 + 1] & 0xFF);
+            if (l <= 0 || l > MAX_OPUS_PACKET) return;
+            lens[i] = l;
+            int po = AudioFec.LENGTHS_BYTES + i * 8;
+            pts[i] = ((long) (ref[po] & 0xFF) << 56) | ((long) (ref[po + 1] & 0xFF) << 48)
+                    | ((long) (ref[po + 2] & 0xFF) << 40) | ((long) (ref[po + 3] & 0xFF) << 32)
+                    | ((long) (ref[po + 4] & 0xFF) << 24) | ((long) (ref[po + 5] & 0xFF) << 16)
+                    | ((long) (ref[po + 6] & 0xFF) << 8) | (long) (ref[po + 7] & 0xFF);
+        }
+        int missing = 0;
+        int maxLen = 0;
+        for (int i = 0; i < AudioFec.DATA_SHARDS; i++) {
+            if (b.data[i] == null) missing++;
+            else if (b.data[i].length != lens[i]) return; // inconsistent parity
+            if (lens[i] > maxLen) maxLen = lens[i];
+        }
+        if (missing == 0) {
+            blocks.remove(b.base);
+            return;
+        }
+        byte[][] data = new byte[AudioFec.DATA_SHARDS][];
+        for (int i = 0; i < AudioFec.DATA_SHARDS; i++) data[i] = b.data[i];
+        byte[] p0 = paritySlice(b.parity[0], maxLen);
+        byte[] p1 = paritySlice(b.parity[1], maxLen);
+        if (p0 == null && p1 == null) return;
+        int recovered = AudioFec.recover(data, lens, p0, p1);
+        if (recovered <= 0) return;
+        boolean allPresent = true;
+        for (int i = 0; i < AudioFec.DATA_SHARDS; i++) {
+            if (b.data[i] == null && data[i] != null) {
+                b.data[i] = data[i];
+            }
+            if (b.data[i] == null) {
+                allPresent = false;
+                continue;
+            }
+            int seq = b.base + i;
+            if ((nextSeq < 0 || seq >= nextSeq) && !frames.containsKey(seq)) {
+                int samples = MirrorProto.opusPacketSamples(b.data[i], 0, b.data[i].length);
+                frames.put(seq, new Frame(seq, pts[i], samples, b.data[i], now - targetDelayNs));
+            }
+        }
+        if (allPresent) blocks.remove(b.base);
+        lock.notifyAll();
+    }
+
+    private static byte[] paritySlice(byte[] parityPayload, int expectedLen) {
+        if (parityPayload == null) return null;
+        if (parityPayload.length - AudioFec.PREFIX_BYTES < expectedLen) return null;
+        return Arrays.copyOfRange(parityPayload, AudioFec.PREFIX_BYTES,
+                AudioFec.PREFIX_BYTES + expectedLen);
+    }
+
+    private void pruneBlocksLocked() {
+        while (blocks.size() > 64) {
+            Map.Entry<Integer, FecBlock> first = blocks.firstEntry();
+            if (first == null) break;
+            blocks.remove(first.getKey());
+        }
+        if (nextSeq >= 0) {
+            int limit = (int) nextSeq;
+            while (!blocks.isEmpty()) {
+                Map.Entry<Integer, FecBlock> first = blocks.firstEntry();
+                FecBlock b = first.getValue();
+                if (b.base + AudioFec.DATA_SHARDS <= limit) blocks.remove(first.getKey());
+                else break;
+            }
+        }
+    }
+
+    private void sendUdpAck(InetAddress addr, int port) {
+        DatagramSocket ds = udpSocket;
+        if (ds == null || addr == null) return;
+        byte[] ack = new byte[8];
+        ack[0] = 'L';
+        ack[1] = 'M';
+        ack[2] = 'U';
+        ack[3] = '2';
+        ack[4] = (byte) (sessionId >>> 24);
+        ack[5] = (byte) (sessionId >>> 16);
+        ack[6] = (byte) (sessionId >>> 8);
+        ack[7] = (byte) sessionId;
+        try {
+            ds.send(new DatagramPacket(ack, ack.length, addr, port));
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
-    // Writer: queue -> AudioTrack
+    // Opus decoder + jitter/reorder/concealment scheduler
+    // ---------------------------------------------------------------------------------------------
+    private static final byte[] OPUS_HEAD = {0x4F, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64, 0x01, 0x02,
+            0x00, 0x00, (byte) 0x80, (byte) 0xBB, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+    private static byte[] sampleZeroLE() {
+        byte[] b = new byte[8];
+        return b; // 64-bit little-endian codec delay / seek pre-roll (0 ns)
+    }
+
+    private MediaCodec buildDecoder() {
+        try {
+            MediaFormat fmt = MediaFormat.createAudioFormat("audio/opus", SAMPLE_RATE, CHANNELS);
+            try {
+                fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+            } catch (Throwable ignored) {
+            }
+            // MediaCodec Opus CSD: csd-0 identification header, csd-1 codec delay (ns, LE64),
+            // csd-2 seek pre-roll (ns, LE64).
+            fmt.setByteBuffer("csd-0", ByteBuffer.wrap(OPUS_HEAD));
+            fmt.setByteBuffer("csd-1", ByteBuffer.wrap(sampleZeroLE()));
+            fmt.setByteBuffer("csd-2", ByteBuffer.wrap(sampleZeroLE()));
+            MediaCodec d = MediaCodec.createDecoderByType("audio/opus");
+            d.configure(fmt, null, null, 0);
+            d.start();
+            return d;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void schedulerLoop() {
+        MediaCodec dec = buildDecoder();
+        if (dec == null) {
+            if (running && listener != null) listener.onAudioError("Opus decoder init failed");
+            running = false;
+            synchronized (pcmLock) {
+                pcmLock.notifyAll();
+            }
+            return;
+        }
+        decoder = dec;
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        byte[] lastPcm = null;
+        double concealGain = 0.7;
+        boolean inGap = false;
+        try {
+            while (running) {
+                Frame f = null;
+                boolean conceal = false;
+                synchronized (lock) {
+                    while (running) {
+                        long now = System.nanoTime();
+                        if (nextSeq < 0) {
+                            if (frames.isEmpty()) {
+                                lock.wait(20);
+                                continue;
+                            }
+                            nextSeq = frames.firstKey();
+                        }
+                        Frame cand = frames.get((int) nextSeq);
+                        if (cand != null) {
+                            long due = cand.arrivalNs + targetDelayNs;
+                            long releaseAt = nextReleaseNs == 0 ? due : Math.max(nextReleaseNs, due);
+                            if (releaseAt > now) {
+                                long waitNs = Math.min(releaseAt - now, 10_000_000L);
+                                lock.wait(waitNs / 1_000_000L, (int) (waitNs % 1_000_000L));
+                                continue;
+                            }
+                            f = frames.remove((int) nextSeq);
+                            nextSeq++;
+                            long durNs = (long) Math.max(f.samples, 1) * 1_000_000_000L / SAMPLE_RATE;
+                            // Keep the packet jitter buffer near its target depth: more queued
+                            // packets -> release slightly faster, fewer -> release slightly slower.
+                            int targetJq = lowLatencyMode ? 2 : 5;
+                            int jq = frames.size();
+                            double jAdj = -(jq - targetJq) * 0.01;
+                            if (jAdj > MAX_JITTER_CADENCE_ADJ) jAdj = MAX_JITTER_CADENCE_ADJ;
+                            else if (jAdj < -MAX_JITTER_CADENCE_ADJ) jAdj = -MAX_JITTER_CADENCE_ADJ;
+                            nextReleaseNs = releaseAt + (long) (durNs * (1.0 + jAdj));
+                            inGap = false;
+                            break;
+                        }
+                        if (nextReleaseNs == 0) {
+                            lock.wait(20);
+                            continue;
+                        }
+                        long slot = nextReleaseNs;
+                        // Wait for FEC/late arrival only on the first missing slot of a gap;
+                        // consecutive missing slots are concealed at the exact frame cadence so
+                        // AudioTrack keeps receiving 20 ms of PCM and never runs dry.
+                        long deadline = slot + (inGap ? 0 : recoverGraceNs);
+                        if (now < deadline) {
+                            long waitNs = Math.min(deadline - now, 10_000_000L);
+                            lock.wait(waitNs / 1_000_000L, (int) (waitNs % 1_000_000L));
+                            continue;
+                        }
+                        nextSeq++;
+                        nextReleaseNs = slot + (long) MirrorProto.AUDIO_PACKET_FRAMES * 1_000_000_000L / SAMPLE_RATE;
+                        conceal = true;
+                        inGap = true;
+                        break;
+                    }
+                }
+                if (!running) break;
+                if (conceal) {
+                    int framesOut = MirrorProto.AUDIO_PACKET_FRAMES;
+                    byte[] pcm;
+                    if (lastPcm != null && lastPcm.length == framesOut * FRAME_BYTES) {
+                        pcm = fadePcm(lastPcm, concealGain);
+                        concealGain *= 0.5;
+                        if (concealGain < 0.02) concealGain = 0.02;
+                    } else {
+                        pcm = new byte[framesOut * FRAME_BYTES];
+                    }
+                    long pts = nextConcealPtsUs;
+                    if (nextConcealPtsUs > 0) {
+                        nextConcealPtsUs += (long) framesOut * 1_000_000L / SAMPLE_RATE;
+                    }
+                    pushPcm(pcm, framesOut, pts);
+                    continue;
+                }
+                List<Decoded> decoded = decodePacket(dec, f, info);
+                if (decoded != null && !decoded.isEmpty()) {
+                    for (Decoded d : decoded) {
+                        if (d.pcm == null || d.frames <= 0) continue;
+                        lastPcm = d.pcm;
+                        concealGain = 0.7;
+                        nextConcealPtsUs = d.ptsUs + (long) d.frames * 1_000_000L / SAMPLE_RATE;
+                        double ratio = trackResampleRatio();
+                        byte[] outPcm = d.pcm;
+                        int outFrames = d.frames;
+                        if (ratio != 1.0) {
+                            int target = (int) Math.round(d.frames * ratio);
+                            if (target >= 1 && target <= d.frames * 1.1 && target >= d.frames * 0.9) {
+                                outPcm = resamplePcm(d.pcm, d.frames, target);
+                                outFrames = target;
+                            }
+                        }
+                        pushPcm(outPcm, outFrames, d.ptsUs);
+                    }
+                } else {
+                    // Should not happen on a working decoder; conceal this slot to keep the track fed.
+                    int framesOut = Math.max(f.samples, 1);
+                    byte[] pcm = lastPcm != null && lastPcm.length == framesOut * FRAME_BYTES
+                            ? fadePcm(lastPcm, concealGain) : new byte[framesOut * FRAME_BYTES];
+                    long pts = nextConcealPtsUs > 0 ? nextConcealPtsUs : f.ptsUs;
+                    nextConcealPtsUs = pts + (long) framesOut * 1_000_000L / SAMPLE_RATE;
+                    pushPcm(pcm, framesOut, pts);
+                }
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            if (running && listener != null) listener.onAudioError(String.valueOf(t.getMessage()));
+        } finally {
+            decoder = null;
+            closeDecoder(dec);
+        }
+    }
+
+    private List<Decoded> decodePacket(MediaCodec dec, Frame f, MediaCodec.BufferInfo info) {
+        List<Decoded> out = null;
+        int inIdx = -1;
+        long inDeadline = System.nanoTime() + 50_000_000L;
+        while (running) {
+            try {
+                inIdx = dec.dequeueInputBuffer(5000);
+            } catch (Throwable t) {
+                return null;
+            }
+            if (inIdx >= 0) break;
+            if (System.nanoTime() >= inDeadline) break;
+        }
+        if (inIdx < 0) return null;
+        try {
+            ByteBuffer ib = dec.getInputBuffer(inIdx);
+            if (ib == null) return null;
+            ib.clear();
+            ib.put(f.payload);
+            dec.queueInputBuffer(inIdx, 0, f.payload.length, f.ptsUs, 0);
+            long deadline = System.nanoTime() + 100_000_000L;
+            while (running) {
+                int outIdx;
+                try {
+                    outIdx = dec.dequeueOutputBuffer(info, out == null ? 5000 : 0);
+                } catch (Throwable t) {
+                    break;
+                }
+                if (outIdx >= 0) {
+                    try {
+                        if (info.size > 0) {
+                            ByteBuffer ob = dec.getOutputBuffer(outIdx);
+                            if (ob != null) {
+                                ob.position(info.offset);
+                                ob.limit(info.offset + info.size);
+                                byte[] pcm;
+                                int frames;
+                                if (pcmOutputEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                    int n = info.size / 4;
+                                    float[] fl = new float[n];
+                                    ob.asFloatBuffer().get(fl, 0, n);
+                                    pcm = new byte[n * 2];
+                                    for (int i = 0; i < n; i++) {
+                                        int s = Math.round(fl[i] * 32767f);
+                                        if (s > 32767) s = 32767;
+                                        else if (s < -32768) s = -32768;
+                                        pcm[i * 2] = (byte) s;
+                                        pcm[i * 2 + 1] = (byte) (s >> 8);
+                                    }
+                                    frames = n / CHANNELS;
+                                } else {
+                                    pcm = new byte[info.size];
+                                    ob.get(pcm);
+                                    frames = info.size / FRAME_BYTES;
+                                }
+                                if (frames > 0) {
+                                    if (out == null) out = new ArrayList<>(1);
+                                    long pts = info.presentationTimeUs > 0 ? info.presentationTimeUs : f.ptsUs;
+                                    out.add(new Decoded(pcm, frames, pts));
+                                }
+                            }
+                        }
+                    } finally {
+                        try {
+                            dec.releaseOutputBuffer(outIdx, false);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    try {
+                        MediaFormat of = dec.getOutputFormat();
+                        pcmOutputEncoding = of.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                                ? of.getInteger(MediaFormat.KEY_PCM_ENCODING) : AudioFormat.ENCODING_PCM_16BIT;
+                    } catch (Throwable ignored) {
+                    }
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                    continue;
+                } else { // INFO_TRY_AGAIN_LATER
+                    if (out != null) break;
+                    if (System.nanoTime() >= deadline) break;
+                }
+            }
+        } catch (Throwable t) {
+            // treated as no output; caller conceals the slot
+        }
+        return out;
+    }
+
+    private static byte[] fadePcm(byte[] src, double gain) {
+        byte[] out = new byte[src.length];
+        for (int i = 0; i + 1 < src.length; i += 2) {
+            int v = (short) ((src[i] & 0xFF) | (src[i + 1] << 8));
+            int s = (int) Math.round(v * gain);
+            if (s > 32767) s = 32767;
+            else if (s < -32768) s = -32768;
+            out[i] = (byte) s;
+            out[i + 1] = (byte) (s >> 8);
+        }
+        return out;
+    }
+
+    /**
+     * Clock compensation ratio driven by the AudioTrack fill: >1 stretches decoded PCM when the
+     * track is low (slow sender / fast TV clock), <1 shrinks it when the track is too full.
+     */
+    private double trackResampleRatio() {
+        double target = targetTrackFrames;
+        if (target <= 0) return 1.0;
+        double err = (target - trackFillSmoothed) / target;
+        if (Math.abs(err) < 0.002) return 1.0;
+        if (err > MAX_CLOCK_RESAMPLE) err = MAX_CLOCK_RESAMPLE;
+        else if (err < -MAX_CLOCK_RESAMPLE) err = -MAX_CLOCK_RESAMPLE;
+        return 1.0 + err;
+    }
+
+    /** Linear-interpolation resample (stereo PCM16 LE) from inFrames to outFrames. */
+    private static byte[] resamplePcm(byte[] src, int inFrames, int outFrames) {
+        if (src == null || inFrames <= 0 || outFrames <= 0) return src;
+        if (outFrames == inFrames) return src;
+        byte[] out = new byte[outFrames * FRAME_BYTES];
+        double step = (double) inFrames / outFrames;
+        for (int i = 0; i < outFrames; i++) {
+            double pos = i * step;
+            int i0 = (int) pos;
+            if (i0 >= inFrames) i0 = inFrames - 1;
+            int i1 = i0 + 1 < inFrames ? i0 + 1 : i0;
+            double f = pos - i0;
+            int l0 = (short) ((src[i0 * 4] & 0xFF) | (src[i0 * 4 + 1] << 8));
+            int l1 = (short) ((src[i1 * 4] & 0xFF) | (src[i1 * 4 + 1] << 8));
+            int r0 = (short) ((src[i0 * 4 + 2] & 0xFF) | (src[i0 * 4 + 3] << 8));
+            int r1 = (short) ((src[i1 * 4 + 2] & 0xFF) | (src[i1 * 4 + 3] << 8));
+            int l = (int) Math.round(l0 + (l1 - l0) * f);
+            int r = (int) Math.round(r0 + (r1 - r0) * f);
+            out[i * 4] = (byte) l;
+            out[i * 4 + 1] = (byte) (l >> 8);
+            out[i * 4 + 2] = (byte) r;
+            out[i * 4 + 3] = (byte) (r >> 8);
+        }
+        return out;
+    }
+
+    private void pushPcm(byte[] pcm, int frames, long ptsUs) {
+        synchronized (pcmLock) {
+            if (!running) return;
+            pcmQueue.addLast(new PcmChunk(pcm, frames, ptsUs));
+            pcmQueuedFrames += frames;
+            pcmLock.notifyAll();
+        }
+    }
+
+    private PcmChunk pollPcm() {
+        synchronized (pcmLock) {
+            PcmChunk c = pcmQueue.pollFirst();
+            if (c != null) pcmQueuedFrames -= c.frames;
+            return c;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Writer: PCM queue -> AudioTrack
     // ---------------------------------------------------------------------------------------------
     private void writerLoop() {
         AudioTrack t = buildTrack();
         if (t == null) {
-            if (listener != null) listener.onAudioError("AudioTrack init failed");
+            if (running && listener != null) listener.onAudioError("AudioTrack init failed");
+            running = false;
             return;
         }
         track = t;
@@ -406,114 +958,92 @@ public final class MirrorAudioPlayer {
         }
         long writtenFrames = 0;
         boolean started = false;
-        final int prebufferFrames = prebufferFramesCurrent;
+        long firstPcmNs = 0;
+        final int prebufferFrames = SAMPLE_RATE * desiredPrebufferMs / 1000;
         final int prebufferWaitMs = desiredPrebufferMs + PREBUFFER_WAIT_GRACE_MS;
-        int bytesFrames = 0;
-
+        // Extra cushion present when playback starts so the first seconds (sender warm-up,
+        // Wi-Fi association bursts) cannot drain the track before clock compensation settles.
+        final int startupExtraFrames = SAMPLE_RATE * 60 / 1000;
         try {
             while (running) {
-                Chunk c = null;
                 boolean shouldStart = false;
-                synchronized (queueLock) {
-                    while (running && queue.isEmpty()) {
-                        if (!started && firstChunkQueuedAtNs != 0) break;
-                        queueLock.wait(100);
+                synchronized (pcmLock) {
+                    while (running && pcmQueue.isEmpty()) {
+                        if (!started && firstPcmNs != 0) break;
+                        pcmLock.wait(100);
                     }
                     if (!running) break;
-                    if (!started && !queue.isEmpty()) {
-                        long waitedMs = (System.nanoTime() - firstChunkQueuedAtNs) / 1_000_000L;
-                        if (queuedFrames >= prebufferFrames || waitedMs >= prebufferWaitMs) {
+                    if (!started && !pcmQueue.isEmpty()) {
+                        if (firstPcmNs == 0) firstPcmNs = System.nanoTime();
+                        long waitedMs = (System.nanoTime() - firstPcmNs) / 1_000_000L;
+                        if (pcmQueuedFrames >= prebufferFrames + startupExtraFrames
+                                || waitedMs >= prebufferWaitMs + 60) {
                             shouldStart = true;
                         } else {
-                            queueLock.wait(10);
+                            pcmLock.wait(10);
                             continue;
                         }
                     }
                 }
                 if (!started && shouldStart) {
-                    // Trim stale pre-roll (a sender burst can deliver already-captured audio):
-                    // keep the freshest prebufferFrames for the initial AudioTrack prefill.
-                    synchronized (queueLock) {
-                        while (queuedFrames > prebufferFrames && queue.size() > 1) {
-                            Chunk old = queue.pollFirst();
-                            if (old == null) break;
-                            queuedFrames -= old.frames;
-                            recycleChunkLocked(old);
-                        }
-                    }
-                    // Prefill the AudioTrack BEFORE play() so the track never starts dry and no
-                    // startup underrun is counted. Leave ~10 ms of track capacity as headroom.
+                    // Prefill the AudioTrack BEFORE play() so it never starts dry.
                     int prefillCap = audioBufFrames > 0
                             ? Math.max(0, audioBufFrames - SAMPLE_RATE * 10 / 1000)
                             : prebufferFrames;
                     int prefillTarget = Math.min(prebufferFrames, prefillCap);
                     int prefill = 0;
-                    long prefillDeadlineNs = System.nanoTime()
+                    long deadline = System.nanoTime()
                             + (prebufferWaitMs + desiredPrebufferMs + 300L) * 1_000_000L;
                     while (running && prefill < prefillTarget) {
-                        Chunk c2 = null;
-                        synchronized (queueLock) {
-                            if (!queue.isEmpty()) {
-                                c2 = queue.pollFirst();
-                                if (c2 != null) queuedFrames -= c2.frames;
-                            }
-                        }
+                        PcmChunk c2 = pollPcm();
                         if (c2 == null) {
-                            // Wait briefly for the next chunk so the prefill reaches its target.
-                            if (System.nanoTime() >= prefillDeadlineNs) break;
-                            synchronized (queueLock) {
-                                if (queue.isEmpty() && running) queueLock.wait(15);
-                                if (!queue.isEmpty()) {
-                                    c2 = queue.pollFirst();
-                                    if (c2 != null) queuedFrames -= c2.frames;
-                                }
+                            if (System.nanoTime() >= deadline) break;
+                            synchronized (pcmLock) {
+                                if (pcmQueue.isEmpty() && running) pcmLock.wait(15);
                             }
-                            if (c2 == null) {
-                                // Stream paused before the prefill target; start with what we have
-                                // once the grace deadline expires.
-                                continue;
-                            }
+                            c2 = pollPcm();
+                            if (c2 == null) continue;
                         }
-                        int n = writeFully(t, c2.data, 0, c2.frames * FRAME_BYTES);
+                        int n = writeFully(t, c2.data, 0, c2.data.length);
                         if (n > 0) {
-                            addMapping(writtenFrames, c2.ptsUs, c2.frames);
+                            if (c2.ptsUs > 0) addMapping(writtenFrames, c2.ptsUs, c2.frames);
                             writtenFrames += c2.frames;
+                            writtenFramesForCushion = writtenFrames;
                             prefill += c2.frames;
-                        }
-                        synchronized (queueLock) {
-                            recycleChunkLocked(c2);
                         }
                         if (t.getState() == AudioTrack.STATE_UNINITIALIZED) break;
                     }
+                    if (!running) break;
                     t.play();
                     started = true;
                     playbackStarted = true;
                     continue;
                 }
-                synchronized (queueLock) {
-                    c = queue.pollFirst();
-                    if (c != null) queuedFrames -= c.frames;
+                PcmChunk c = pollPcm();
+                if (c == null) {
+                    synchronized (pcmLock) {
+                        if (running && pcmQueue.isEmpty()) pcmLock.wait(100);
+                    }
+                    c = pollPcm();
                 }
                 if (c == null) {
+                    if (!running) break;
+                    // Safety net only: the scheduler normally conceals before the queue runs dry.
+                    byte[] silence = new byte[MirrorProto.AUDIO_PACKET_FRAMES * FRAME_BYTES];
+                    writeFully(t, silence, 0, silence.length);
                     continue;
                 }
-                int bytes = c.frames * FRAME_BYTES;
-                int n = writeFully(t, c.data, 0, bytes);
-                if (n == bytes) {
-                    addMapping(writtenFrames, c.ptsUs, c.frames);
+                int n = writeFully(t, c.data, 0, c.data.length);
+                if (n == c.data.length) {
+                    if (c.ptsUs > 0) addMapping(writtenFrames, c.ptsUs, c.frames);
                     writtenFrames += c.frames;
-                    audioWrittenFrames = writtenFrames;
-                }
-                synchronized (queueLock) {
-                    recycleChunkLocked(c);
+                    writtenFramesForCushion = writtenFrames;
                 }
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         } catch (Throwable th) {
-            if (running) {
-                if (listener != null) listener.onAudioError(String.valueOf(th.getMessage()));
-            }
+            if (running && listener != null) listener.onAudioError(String.valueOf(th.getMessage()));
         }
     }
 
@@ -522,8 +1052,6 @@ public final class MirrorAudioPlayer {
             int minBuf = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT);
             if (minBuf <= 0) minBuf = SAMPLE_RATE * FRAME_BYTES / 20;
-            audioMinBufFrames = minBuf / FRAME_BYTES;
-            // Requested session buffer; never below the HAL minimum (Amlogic reports ~43 ms).
             int targetBytes = Math.max(minBuf, SAMPLE_RATE * FRAME_BYTES * desiredBufferMs / 1000);
             AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -540,7 +1068,6 @@ public final class MirrorAudioPlayer {
                     .setBufferSizeInBytes(targetBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM);
             if (Build.VERSION.SDK_INT >= 26) {
-                // Low-latency path (HAL-minimum ~43 ms buffer) for both movie and game sessions.
                 b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
             }
             AudioTrack t;
@@ -598,7 +1125,6 @@ public final class MirrorAudioPlayer {
                     return m.ptsUs + (framePos - m.frameStart) * 1_000_000L / SAMPLE_RATE;
                 }
                 if (k == 0 && framePos >= m.frameStart + m.frames) {
-                    // Slightly past the last written frame: extrapolate briefly.
                     long ahead = framePos - (m.frameStart + m.frames);
                     if (ahead < SAMPLE_RATE / 5) {
                         return m.ptsUs + (framePos - m.frameStart) * 1_000_000L / SAMPLE_RATE;
@@ -623,12 +1149,10 @@ public final class MirrorAudioPlayer {
             long framePos = 0;
             long tvNs = 0;
             try {
-                if (t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                    if (t.getTimestamp(ts)) {
-                        framePos = ts.framePosition;
-                        tvNs = ts.nanoTime;
-                        ok = true;
-                    }
+                if (t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING && t.getTimestamp(ts)) {
+                    framePos = ts.framePosition;
+                    tvNs = ts.nanoTime;
+                    ok = true;
                 }
             } catch (Throwable ignored) {
             }
@@ -651,11 +1175,8 @@ public final class MirrorAudioPlayer {
                     } else {
                         long diff = measuredOffset - anchorOffsetNs;
                         if (Math.abs(diff) > 250_000_000L) {
-                            // Real discontinuity (stream restart / big drop): re-anchor.
                             anchorOffsetNs = measuredOffset;
                         } else if (diff != 0) {
-                            // Glide: proportional correction capped at 1.5 ms per 12 ms tick
-                            // (~125 ms/s) so video pacing follows audio without visible jumps.
                             long corr = (long) (diff * 0.06);
                             long limit = 1_500_000L;
                             if (corr > limit) corr = limit;
@@ -663,40 +1184,22 @@ public final class MirrorAudioPlayer {
                             anchorOffsetNs += corr;
                         }
                     }
-                    anchorHeadFrame = framePos;
-                    anchorHeadPtsUs = pts;
-                    anchorHeadTvNs = tvNs;
-                    anchorFromTimestamp = ok;
-                    audioTsDeltaNs = ok ? (tvNs - System.nanoTime()) : 0L;
-                    if (android.util.Log.isLoggable("LMLatency", android.util.Log.DEBUG)
-                            && tvNs - audioLogLastNs >= 1_000_000_000L) {
-                        audioLogLastNs = tvNs;
-                        int under = 0;
-                        long headPos = -1;
-                        try {
-                            under = t.getUnderrunCount();
-                            headPos = t.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-                        } catch (Throwable ignored) {
-                        }
-                        android.util.Log.d("LMLatencyAudio", String.format(java.util.Locale.US,
-                                "audio anchor=%s queued=%dms headFrame=%d headPos=%d headPts=%d written=%d bufFrames=%d minBuf=%d under=%d tsDelta=%.1fms",
-                                anchorFromTimestamp, queuedFrames * 1000L / SAMPLE_RATE,
-                                anchorHeadFrame, headPos, anchorHeadPtsUs, audioWrittenFrames,
-                                audioBufFrames, audioMinBufFrames, under, audioTsDeltaNs / 1e6f));
-                    }
+                }
+                // Track fill drives the clock-compensation resampler.
+                long head;
+                try {
+                    head = t.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+                } catch (Throwable ignored) {
+                    head = framePos;
+                }
+                long inTrack = writtenFramesForCushion - head;
+                if (inTrack < 0) inTrack = 0;
+                double target = targetTrackFrames;
+                if (target > 0) {
+                    double measured = Math.min(inTrack, target * 2.5);
+                    trackFillSmoothed += (measured - trackFillSmoothed) * 0.2;
                 }
             }
         }
-    }
-
-    private static long readLongBE(byte[] b, int off) {
-        return ((long) (b[off] & 0xFF) << 56) | ((long) (b[off + 1] & 0xFF) << 48)
-                | ((long) (b[off + 2] & 0xFF) << 40) | ((long) (b[off + 3] & 0xFF) << 32)
-                | ((long) (b[off + 4] & 0xFF) << 24) | ((long) (b[off + 5] & 0xFF) << 16)
-                | ((long) (b[off + 6] & 0xFF) << 8) | (long) (b[off + 7] & 0xFF);
-    }
-
-    private static int readIntBE(byte[] b, int off) {
-        return ((b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16) | ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
     }
 }

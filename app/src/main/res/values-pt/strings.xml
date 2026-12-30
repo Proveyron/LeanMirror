@@ -109,7 +109,6 @@
     <string name="mirror_waiting_title">Aguardando o celular\u2026</string>
     <string name="mirror_waiting_hint">Abra o LeanMirror no celular e toque em Transmitir</string>
     <string name="mirror_footer_left_format">%1$s  \u2022  LeanMirror 3.0</string>
-    <string name="mirror_footer_right">1080p60  \u2022  PCM</string>
     <string name="mirror_connected_hint">Conectado \u2022 %1$s\nClique/OK: toca \u2022 segure e mova: arrasta \u2022 teclado QWERTY digita \u2022 VOLTAR: celular</string>
     <string name="mirror_rotate_hint">Gire o celular para paisagem para tela cheia</string>
     <string name="tv_volume_toast">Volume: %1$d%%</string>

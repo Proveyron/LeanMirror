@@ -156,9 +156,9 @@ public final class SenderHttpServer {
                     + "<a class=btn href='/LeanMirror.apk'>Baixar LeanMirror.apk</a>"
                     + "<ol><li>Instale o APK no celular (o mesmo app instalado na TV).</li>"
                     + "<li>Mantenha o celular no mesmo Wi-Fi da TV.</li>"
-                    + "<li>Abra <b>LeanMirror</b> no celular, use a aba <b>Transmitir</b>, escolha a TV e toque em <b>Iniciar espelhamento</b>.</li>"
+                    + "<li>Abra <b>LeanMirror</b> no celular e toque no dispositivo na p&aacute;gina principal.</li>"
                     + "<li>A TV ja esta sempre recebendo em segundo plano: o v&iacute;deo abre sozinho quando voc&ecirc; inicia.</li></ol>"
-                    + "<p>Escala da tela, taxa e modo ficam todos na aba <b>Transmitir</b>.</p>"
+                    + "<p>Escala da tela, taxa e modo ficam todos na engrenagem.</p>"
                     + "<p>Transmissao direta na LAN - sem Miracast e sem internet.</p></body></html>";
             sendText(out, "200 OK", "text/html; charset=utf-8", html);
         } else {
