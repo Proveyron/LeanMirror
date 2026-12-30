@@ -1,4 +1,4 @@
-# LeanMirror 3.1.0 — um APK universal para TV, PC e celular
+# LeanMirror 3.2.0 — um APK universal para TV, PC e celular
 
 **LeanMirror espelha a tela e o áudio de qualquer dispositivo Android para outro pela rede Wi-Fi local — 1080p60 de baixa latência, sem Miracast, sem dongle e sem precisar de internet para transmitir.** O mesmo APK roda em todos os aparelhos: cada um mantém um receptor sempre ligado em segundo plano, aparece na lista de dispositivos online e pode transmitir para qualquer outro (celular → TV, celular → celular, TV → celular, PC → TV etc.).
 
@@ -8,7 +8,7 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente em todos os dispositivos, conectados à mesma rede Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.1.0-universal.apk`** pelo [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
+1. Baixe **`LeanMirror-3.2.0-universal.apk`** pelo [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
 2. Instale o **mesmo APK** em cada dispositivo que for participar (TV, celular, tablet ou PC Android) e abra o LeanMirror uma vez. O receptor fica ativo em segundo plano, inicia na inicialização do sistema e após atualizações — não é preciso deixar o app aberto para receber.
 3. Na página principal de qualquer aparelho, os dispositivos online aparecem como cartões com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele.
 4. Aceite o pedido de captura de tela + áudio do Android. O dispositivo que recebe abre a transmissão em tela cheia automaticamente.
@@ -22,7 +22,7 @@ O ícone de engrenagem fica fixo no canto superior direito da página principal 
 
 - **Este dispositivo:** nome exibido para os outros aparelhos, IP e modelo.
 - **Conexão manual:** IP + **Transmitir para este IP**.
-- **Qualidade:** taxa de bits (8/12/16/20/24/30/40/50 Mbps) e **Modo jogo** (OFF = modo Filme, o padrão).
+- **Qualidade:** **Modo jogo** (24 Mbps, piso 18 Mbps; buffer de áudio de 100 ms) ou **Filme** (padrão, 30 Mbps, piso 24 Mbps; buffer de áudio de 150 ms). Os dois modos sincronizam o vídeo pelo relógio de áudio (vídeo 8 ms adiantado no jogo e 16 ms no filme) para A/V 1:1; o modo jogo reduz a latência e o filme prioriza estabilidade.
 - **Transmissão:** transmitir a tela inteira ou apenas um app.
 - **Escala da tela:** Preencher / Ajustar / Esticar. A mudança vale na hora, inclusive durante uma transmissão: o celular envia `GET http://<destino>:8080/scale?m=N` e o dispositivo que recebe também pode alternar com a tecla **MENU** do controle remoto.
 - **Controle remoto (opcional):** abre as Configurações de Acessibilidade do Android.
@@ -117,7 +117,7 @@ Enquanto a conta do GitHub estiver indisponível, o LeanMirror usa o Android Hub
 gradlew.bat assembleRelease
 ```
 
-O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.1.0-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
+O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.2.0-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
 
 ## Notas
 

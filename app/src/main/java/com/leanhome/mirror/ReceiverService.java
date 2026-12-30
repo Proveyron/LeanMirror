@@ -155,7 +155,11 @@ public final class ReceiverService extends Service {
                 }
                 UiListener l = uiListener;
                 if (l != null) l.onReceiverState(nowStreaming, message);
-                if (nowStreaming) bringReceiverToFront();
+                if (nowStreaming) {
+                    MirrorGlRenderer r = glRenderer;
+                    if (r != null) r.clear();
+                    bringReceiverToFront();
+                }
             }
 
             @Override

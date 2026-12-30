@@ -9,6 +9,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
@@ -57,6 +58,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.leanhome.mirror.tv.LatencyDebugOverlay;
 import com.leanhome.mirror.tv.MirrorServer;
 
 import java.io.File;
@@ -94,8 +96,14 @@ public class MainActivity extends Activity {
     public static final String EXTRA_SHOW_RECEIVER = "show_receiver";
 
     /** Fixed, meaningful bitrate steps for the slider (Mbps). */
-    private static final int[] BITRATE_MBPS = {8, 12, 16, 20, 24, 30, 40, 50};
-    private static final int DEFAULT_BITRATE_INDEX = 4; // 24 Mbps
+    private static final int[] BITRATE_MBPS = {8, 12, 16, 18, 20, 24, 30, 40, 50};
+    /** Movie (default) targets 30 Mbps; the slider floor is 24 Mbps for stability. */
+    private static final int MOVIE_BITRATE_DEFAULT_MBPS = 30;
+    private static final int MOVIE_BITRATE_FLOOR_MBPS = 24;
+    /** Game targets 24 Mbps for latency; 18 Mbps is the lowest allowed step. */
+    private static final int GAME_BITRATE_DEFAULT_MBPS = 24;
+    private static final int GAME_BITRATE_FLOOR_MBPS = 18;
+    private static final int DEFAULT_BITRATE_INDEX = 6; // 30 Mbps
 
     private static final int SCALE_FILL = 0;    // Fill 16:9, crop side bars of landscape sources
     private static final int SCALE_FIT = 1;     // Whole screen visible with bars
@@ -118,6 +126,7 @@ public class MainActivity extends Activity {
     private boolean isTv = false;
     private boolean started = false;
     private boolean resumed = false;
+    private boolean debugOverlayEnabled = false;
 
     // ---- root / panes ----
     private FrameLayout rootFrame;
@@ -173,6 +182,8 @@ public class MainActivity extends Activity {
     private final List<String> appPackages = new ArrayList<>();
     private ArrayAdapter<String> appAdapter;
     private int bitrateIdx = DEFAULT_BITRATE_INDEX;
+    private boolean suppressQualityEvents = false;
+    private TextView bitrateMinLabel;
     private boolean pendingStart = false;
     private String pendingHost = null;
     private String pendingHostName = null;
@@ -186,6 +197,7 @@ public class MainActivity extends Activity {
     // ---- receiver / session ----
     private FrameLayout tvPane;
     private SurfaceView surfaceView;
+    private LatencyDebugOverlay latencyDebug;
     private TextView toastView;
     private Surface outputSurface;
     private int outputW = 0, outputH = 0;
@@ -237,6 +249,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("leanmirror", MODE_PRIVATE);
         isTv = detectTvDevice();
+        debugOverlayEnabled = isDebuggable() && prefs.getBoolean("debug_latency_overlay", true);
         if (!MirrorService.running) {
             // Clear a media mute marked by a previous cast that was killed mid-session.
             AudioCapture.restoreStaleMute(getApplicationContext());
@@ -274,9 +287,19 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent != null) setIntent(intent);
+        if (isDebuggable() && intent != null && intent.hasExtra("debug_overlay")) {
+            prefs.edit().putBoolean("debug_latency_overlay",
+                    intent.getBooleanExtra("debug_overlay", true)).apply();
+            recreate();
+            return;
+        }
         if (intent != null && intent.getBooleanExtra(EXTRA_SHOW_RECEIVER, false)) {
             syncReceiverState();
         }
+    }
+
+    private boolean isDebuggable() {
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     private boolean detectTvDevice() {
@@ -623,14 +646,24 @@ public class MainActivity extends Activity {
         setContentView(rootFrame);
         rootFrame.requestApplyInsets();
 
-        // Restore preferences.
-        int savedMbps = prefs.getInt("pref_bitrate_mbps", BITRATE_MBPS[DEFAULT_BITRATE_INDEX]);
-        bitrateIdx = DEFAULT_BITRATE_INDEX;
-        for (int i = 0; i < BITRATE_MBPS.length; i++) {
-            if (BITRATE_MBPS[i] == savedMbps) bitrateIdx = i;
+        // Restore preferences. Version 2 migrates the old 24 Mbps default to the mode presets:
+        // movie 30 Mbps (floor 24) and game 24 Mbps (floor 18).
+        boolean gameSaved = prefs.getBoolean("pref_game_mode", false);
+        int savedMbps;
+        if (prefs.getInt("pref_bitrate_ver", 0) < 2) {
+            savedMbps = gameSaved ? GAME_BITRATE_DEFAULT_MBPS : MOVIE_BITRATE_DEFAULT_MBPS;
+            prefs.edit().putInt("pref_bitrate_ver", 2).putInt("pref_bitrate_mbps", savedMbps).apply();
+        } else {
+            savedMbps = prefs.getInt("pref_bitrate_mbps",
+                    gameSaved ? GAME_BITRATE_DEFAULT_MBPS : MOVIE_BITRATE_DEFAULT_MBPS);
         }
+        savedMbps = clampBitrateForMode(savedMbps, gameSaved);
+        suppressQualityEvents = true;
+        bitrateIdx = bitrateIndex(savedMbps);
         if (bitrateSeek != null) bitrateSeek.setProgress(bitrateIdx);
-        if (gameModeSwitch != null) gameModeSwitch.setChecked(prefs.getBoolean("pref_game_mode", false));
+        if (gameModeSwitch != null) gameModeSwitch.setChecked(gameSaved);
+        suppressQualityEvents = false;
+        if (bitrateSeek != null) bitrateSeek.setProgress(bitrateIdx);
         updateBitrateUi();
         updateScaleChipStyles();
         loadInstalledApps();
@@ -936,8 +969,8 @@ public class MainActivity extends Activity {
         qualityCard.addView(bitrateSeek, seekLp);
         LinearLayout rangeRow = new LinearLayout(this);
         rangeRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView minLabel = tv(getString(R.string.bitrate_range_min, BITRATE_MBPS[0]), 11, COL_DIM, false);
-        rangeRow.addView(minLabel, new LinearLayout.LayoutParams(
+        bitrateMinLabel = tv(getString(R.string.bitrate_range_min, BITRATE_MBPS[0]), 11, COL_DIM, false);
+        rangeRow.addView(bitrateMinLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView maxLabel = tv(getString(R.string.bitrate_range_max, BITRATE_MBPS[BITRATE_MBPS.length - 1]),
                 11, COL_DIM, false);
@@ -951,6 +984,12 @@ public class MainActivity extends Activity {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (progress < 0) progress = 0;
                 if (progress >= BITRATE_MBPS.length) progress = BITRATE_MBPS.length - 1;
+                boolean game = gameModeSwitch != null && gameModeSwitch.isChecked();
+                int floor = game ? GAME_BITRATE_FLOOR_MBPS : MOVIE_BITRATE_FLOOR_MBPS;
+                if (fromUser && BITRATE_MBPS[progress] < floor) {
+                    seekBar.setProgress(bitrateIndex(floor));
+                    return;
+                }
                 bitrateIdx = progress;
                 updateBitrateUi();
                 if (fromUser) saveQualityPrefs();
@@ -983,6 +1022,11 @@ public class MainActivity extends Activity {
         gameModeSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (suppressQualityEvents) return;
+                // Mode presets: game = 24 Mbps (floor 18), movie = 30 Mbps (floor 24).
+                bitrateIdx = bitrateIndex(isChecked ? GAME_BITRATE_DEFAULT_MBPS : MOVIE_BITRATE_DEFAULT_MBPS);
+                if (bitrateSeek != null) bitrateSeek.setProgress(bitrateIdx);
+                updateBitrateUi();
                 saveQualityPrefs();
             }
         });
@@ -1124,6 +1168,13 @@ public class MainActivity extends Activity {
             }
         });
         pane.addView(surfaceView);
+
+        if (debugOverlayEnabled) {
+            latencyDebug = new LatencyDebugOverlay(this);
+            latencyDebug.setVisibility(View.GONE);
+            pane.addView(latencyDebug, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
 
         toastView = tv("", 15, Color.WHITE, true);
         toastView.setGravity(Gravity.CENTER);
@@ -1664,11 +1715,12 @@ public class MainActivity extends Activity {
         pendingHost = target;
         pendingHostName = displayName != null && !displayName.trim().isEmpty()
                 ? displayName.trim() : target;
+        boolean gameMode = isGameMode();
         int idx = bitrateSeek != null ? bitrateSeek.getProgress() : DEFAULT_BITRATE_INDEX;
         if (idx < 0 || idx >= BITRATE_MBPS.length) idx = DEFAULT_BITRATE_INDEX;
         bitrateIdx = idx;
-        pendingBitrateMbps = BITRATE_MBPS[idx];
-        pendingHighLatency = !(gameModeSwitch != null && gameModeSwitch.isChecked());
+        pendingBitrateMbps = clampBitrateForMode(BITRATE_MBPS[idx], gameMode);
+        pendingHighLatency = !gameMode;
         saveQualityPrefs();
         prefs.edit().putString("last_host", target).putString("last_host_name", pendingHostName).apply();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1846,7 +1898,37 @@ public class MainActivity extends Activity {
         wasRunning = running;
     }
 
+    private static int bitrateIndex(int mbps) {
+        for (int i = 0; i < BITRATE_MBPS.length; i++) {
+            if (BITRATE_MBPS[i] == mbps) return i;
+        }
+        int best = 0;
+        int bestDiff = Integer.MAX_VALUE;
+        for (int i = 0; i < BITRATE_MBPS.length; i++) {
+            int d = Math.abs(BITRATE_MBPS[i] - mbps);
+            if (d < bestDiff) {
+                bestDiff = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static int clampBitrateForMode(int mbps, boolean game) {
+        int floor = game ? GAME_BITRATE_FLOOR_MBPS : MOVIE_BITRATE_FLOOR_MBPS;
+        return mbps < floor ? floor : mbps;
+    }
+
+    private boolean isGameMode() {
+        return gameModeSwitch != null && gameModeSwitch.isChecked();
+    }
+
     private void updateBitrateUi() {
+        boolean game = isGameMode();
+        if (bitrateMinLabel != null) {
+            bitrateMinLabel.setText(getString(R.string.bitrate_range_min,
+                    game ? GAME_BITRATE_FLOOR_MBPS : MOVIE_BITRATE_FLOOR_MBPS));
+        }
         if (bitrateValue != null) {
             int mbps = BITRATE_MBPS[Math.max(0, Math.min(BITRATE_MBPS.length - 1, bitrateIdx))];
             bitrateValue.setText(getString(R.string.bitrate_value_format, mbps));
@@ -1865,6 +1947,7 @@ public class MainActivity extends Activity {
         int mbps = BITRATE_MBPS[Math.max(0, Math.min(BITRATE_MBPS.length - 1, bitrateIdx))];
         prefs.edit()
                 .putInt("pref_bitrate_mbps", mbps)
+                .putInt("pref_bitrate_ver", 2)
                 .putBoolean("pref_game_mode", gameModeSwitch != null && gameModeSwitch.isChecked())
                 .apply();
     }
@@ -1959,6 +2042,10 @@ public class MainActivity extends Activity {
         if (tvPane != null) tvPane.setVisibility(st ? View.VISIBLE : View.GONE);
         if (settingsPane != null) {
             settingsPane.setVisibility(!st && settingsOpen ? View.VISIBLE : View.GONE);
+        }
+        if (latencyDebug != null) {
+            latencyDebug.setVisibility(st ? View.VISIBLE : View.GONE);
+            latencyDebug.setRunning(st);
         }
         if (st && tvPane != null) tvPane.requestFocus();
     }

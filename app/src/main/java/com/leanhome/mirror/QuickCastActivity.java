@@ -67,9 +67,11 @@ public class QuickCastActivity extends Activity {
     }
 
     private void loadPrefs() {
-        int saved = prefs.getInt("pref_bitrate_mbps", 24);
-        bitrateMbps = saved > 0 ? saved : 24;
         boolean gameMode = prefs.getBoolean("pref_game_mode", false);
+        int saved = prefs.getInt("pref_bitrate_mbps", gameMode ? 24 : 30);
+        // Game floor 18 Mbps (target 24), movie floor 24 Mbps (target 30).
+        int floor = gameMode ? 18 : 24;
+        bitrateMbps = Math.max(floor, saved > 0 ? saved : (gameMode ? 24 : 30));
         highLatency = !gameMode;
         scaleMode = prefs.getInt("mirror_scale_v3", 0);
         if (scaleMode < 0 || scaleMode > 2) scaleMode = 0;

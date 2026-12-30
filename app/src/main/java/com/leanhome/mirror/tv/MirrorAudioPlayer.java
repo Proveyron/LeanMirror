@@ -33,9 +33,11 @@ public final class MirrorAudioPlayer {
     public static final int CHANNELS = 2;
     public static final int FRAME_BYTES = CHANNELS * 2; // PCM16
 
-    // Both sessions: low-latency audio path.
-    private static final int DESIRED_BUFFER_MS = 45;
-    private static final int DESIRED_PREBUFFER_MS = 10;
+    // Game keeps the buffer close to the HAL minimum (lower A/V sync latency); movie uses a
+    // deeper buffer to absorb TV CPU/network hiccups for maximum stability at 30 Mbps.
+    private static final int GAME_AUDIO_BUFFER_MS = 100;
+    private static final int MOVIE_AUDIO_BUFFER_MS = 150;
+    private static final int DESIRED_PREBUFFER_MS = 30;
     /** Burst absorption cap for the app-side queue (no drops below this). */
     private static final int MAX_QUEUED_MS = 300;
     /** Backlog above this is shed one chunk at a time while the oldest chunk is silent. */
@@ -82,6 +84,8 @@ public final class MirrorAudioPlayer {
 
     private volatile boolean running;
     private volatile boolean lowLatencyMode = false;
+    private volatile boolean playbackStarted = false;
+    private volatile int desiredBufferMs = MOVIE_AUDIO_BUFFER_MS;
     private volatile Socket socket;
     private volatile long queuedFrames = 0;
     private volatile long firstChunkQueuedAtNs = 0;
@@ -100,9 +104,25 @@ public final class MirrorAudioPlayer {
     private volatile long anchorHeadPtsUs = 0;
     private volatile long anchorHeadTvNs = 0;
     private volatile boolean anchorFromTimestamp = false;
+    private long audioLogLastNs = 0;
+    private long audioUnderruns = 0;
+    private long audioWrittenFrames = 0;
+    private volatile int audioBufFrames = 0;
+    private volatile int audioMinBufFrames = 0;
+    private volatile long audioTsDeltaNs = 0;
 
     public MirrorAudioPlayer(Listener listener) {
         this.listener = listener;
+    }
+
+    /** True once the audio socket is attached and playing (an anchor may still be pending). */
+    public boolean isActive() {
+        return running && socket != null && track != null;
+    }
+
+    /** True once the playout clock anchor is valid. */
+    public boolean hasAnchor() {
+        return anchorValid;
     }
 
     /**
@@ -130,6 +150,8 @@ public final class MirrorAudioPlayer {
         // sync/buffering and encoder rate control, so both modes get the lowest audio latency.
         int prebufferFrames = SAMPLE_RATE * DESIRED_PREBUFFER_MS / 1000;
         lowLatencyMode = lowLatency;
+        playbackStarted = false;
+        desiredBufferMs = lowLatency ? GAME_AUDIO_BUFFER_MS : MOVIE_AUDIO_BUFFER_MS;
         socket = s;
         running = true;
         synchronized (queueLock) {
@@ -148,6 +170,10 @@ public final class MirrorAudioPlayer {
         readerThread = new Thread(new Runnable() {
             @Override
             public void run() {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+                } catch (Throwable ignored) {
+                }
                 readerLoop();
             }
         }, "LeanMirrorAudioRx");
@@ -155,6 +181,10 @@ public final class MirrorAudioPlayer {
         writerThread = new Thread(new Runnable() {
             @Override
             public void run() {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+                } catch (Throwable ignored) {
+                }
                 writerLoop();
             }
         }, "LeanMirrorAudioTx");
@@ -162,6 +192,10 @@ public final class MirrorAudioPlayer {
         clockThread = new Thread(new Runnable() {
             @Override
             public void run() {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+                } catch (Throwable ignored) {
+                }
                 clockLoop();
             }
         }, "LeanMirrorAudioClock");
@@ -245,13 +279,11 @@ public final class MirrorAudioPlayer {
             // Stream header was already validated by MirrorServer's accept loop.
             byte[] hdr = new byte[MirrorProto.AUDIO_HEADER_SIZE];
             final int maxQueued = SAMPLE_RATE * MAX_QUEUED_MS / 1000;
-            final boolean gameMode = lowLatencyMode;
-            final int silenceTrimFrames = SAMPLE_RATE * (gameMode ? 30 : SILENCE_TRIM_MS) / 1000;
-            // Game mode: cap the app-side queue at ~60 ms. That absorbs Wi-Fi/helper burst jitter
-            // without dropping chunks while still keeping the queue far below the old 120-145 ms
-            // standing backlog (no audio lag behind the low-latency video; only rare 5 ms splices
-            // when the queue exceeds the cap).
-            final int gameMaxQueueFrames = SAMPLE_RATE * 60 / 1000;
+            final int silenceTrimFrames = SAMPLE_RATE * SILENCE_TRIM_MS / 1000;
+            // Game mode: allow the startup prebuffer (~60 ms) plus jitter headroom, then cap the
+            // app-side queue at 80 ms so TV audio stays in step with the low-latency video.
+            // Movie mode keeps the larger queue for jitter absorption.
+            final int gameMaxQueueFrames = SAMPLE_RATE * 80 / 1000;
             final int drainHighFrames = SAMPLE_RATE * DRAIN_HIGH_MS / 1000;
             final int drainLowFrames = SAMPLE_RATE * DRAIN_LOW_MS / 1000;
             boolean draining = false;
@@ -285,7 +317,8 @@ public final class MirrorAudioPlayer {
                     queuedFrames += frames;
                     // Shed latency silently while the backlog is above target and the oldest
                     // chunks carry digital silence (pauses, UI idle, track gaps): inaudible.
-                    while (queuedFrames > silenceTrimFrames && queue.size() > 1) {
+                    // Disabled during the startup prebuffer so the track starts with a full cushion.
+                    while (playbackStarted && queuedFrames > silenceTrimFrames && queue.size() > 1) {
                         Chunk head = queue.peekFirst();
                         if (head == null || head.peak > SILENCE_PEAK) break;
                         queue.pollFirst();
@@ -294,11 +327,10 @@ public final class MirrorAudioPlayer {
                     }
                     // Slow drain of leftover latency after a hiccup (one 5 ms splice per 1.5 s).
                     long nowNs = System.nanoTime();
-                    if (gameMode) {
-                        // Game mode: keep the app-side audio queue bounded (<= ~60 ms) so TV audio
-                        // stays in step with the low-latency video. Any backlog above that (the
-                        // helper's start-up pre-roll burst, sample-clock drift, Wi-Fi jitter) is
-                        // shed immediately by dropping the oldest 5 ms chunks.
+                    if (lowLatencyMode) {
+                        // Game mode: keep the app-side audio queue bounded (<= 80 ms, including
+                        // the startup prebuffer) so TV audio stays in step with the low-latency
+                        // video. Any sustained backlog above that is shed from the oldest chunks.
                         while (queuedFrames > gameMaxQueueFrames && queue.size() > 1) {
                             Chunk old = queue.pollFirst();
                             if (old == null) break;
@@ -351,6 +383,10 @@ public final class MirrorAudioPlayer {
             return;
         }
         track = t;
+        try {
+            audioBufFrames = t.getBufferSizeInFrames();
+        } catch (Throwable ignored) {
+        }
         long writtenFrames = 0;
         boolean started = false;
         final int prebufferFrames = prebufferFramesCurrent;
@@ -408,6 +444,7 @@ public final class MirrorAudioPlayer {
                     }
                     t.play();
                     started = true;
+                    playbackStarted = true;
                     continue;
                 }
                 synchronized (queueLock) {
@@ -422,6 +459,7 @@ public final class MirrorAudioPlayer {
                 if (n == bytes) {
                     addMapping(writtenFrames, c.ptsUs, c.frames);
                     writtenFrames += c.frames;
+                    audioWrittenFrames = writtenFrames;
                 }
                 synchronized (queueLock) {
                     recycleChunkLocked(c);
@@ -441,8 +479,9 @@ public final class MirrorAudioPlayer {
             int minBuf = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT);
             if (minBuf <= 0) minBuf = SAMPLE_RATE * FRAME_BYTES / 20;
-            // Requested session buffer; never below HAL minimum.
-            int targetBytes = Math.max(minBuf, SAMPLE_RATE * FRAME_BYTES * DESIRED_BUFFER_MS / 1000);
+            audioMinBufFrames = minBuf / FRAME_BYTES;
+            // Requested session buffer; never below the HAL minimum (Amlogic reports ~43 ms).
+            int targetBytes = Math.max(minBuf, SAMPLE_RATE * FRAME_BYTES * desiredBufferMs / 1000);
             AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
@@ -585,6 +624,23 @@ public final class MirrorAudioPlayer {
                     anchorHeadPtsUs = pts;
                     anchorHeadTvNs = tvNs;
                     anchorFromTimestamp = ok;
+                    audioTsDeltaNs = ok ? (tvNs - System.nanoTime()) : 0L;
+                    if (android.util.Log.isLoggable("LMLatency", android.util.Log.DEBUG)
+                            && tvNs - audioLogLastNs >= 1_000_000_000L) {
+                        audioLogLastNs = tvNs;
+                        int under = 0;
+                        long headPos = -1;
+                        try {
+                            under = t.getUnderrunCount();
+                            headPos = t.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+                        } catch (Throwable ignored) {
+                        }
+                        android.util.Log.d("LMLatencyAudio", String.format(java.util.Locale.US,
+                                "audio anchor=%s queued=%dms headFrame=%d headPos=%d headPts=%d written=%d bufFrames=%d minBuf=%d under=%d tsDelta=%.1fms",
+                                anchorFromTimestamp, queuedFrames * 1000L / SAMPLE_RATE,
+                                anchorHeadFrame, headPos, anchorHeadPtsUs, audioWrittenFrames,
+                                audioBufFrames, audioMinBufFrames, under, audioTsDeltaNs / 1e6f));
+                    }
                 }
             }
         }

@@ -10,8 +10,8 @@ android {
         applicationId = "com.leanhome.mirror"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.1.0"
+        versionCode = 10
+        versionName = "3.2.0"
     }
 
     buildTypes {
