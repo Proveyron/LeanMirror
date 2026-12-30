@@ -36,20 +36,17 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OTA for LeanMirror only.
+ * GitHub-release OTA for LeanMirror only.
  *
- * Primary source: the Android Hub on Vercel (proveyron.vercel.app), which serves the OTA
- * manifest at /ota/leanmirror/update.json and the APK under /downloads/. This keeps updates
- * working while the GitHub account is unavailable. If the hub cannot be reached, it falls back
- * to the GitHub releases-only repository and its "leanmirror-v<versionCode>" tags.
- * The APK is always verified (SHA-256, package name, versionCode and signing certificate)
- * before installing; no token is compiled in.
+ * - Lists tags in the public releases-only repository and keeps only tags named
+ *   "leanmirror-v<versionCode>".
+ * - Never uses /releases/latest: several apps publish to the same repository.
+ * - Downloads update.json and the APK anonymously (no token is compiled in).
+ * - Verifies SHA-256, package name, versionCode and signing certificate before installing.
  */
 final class OtaUpdater {
     static final String REPO = "Proveyron/universal-eq-releases";
     static final String TAG_PREFIX = "leanmirror-v";
-    static final String VERCEL_MANIFEST_URL = "https://proveyron.vercel.app/ota/leanmirror/update.json";
-    static final String VERCEL_APK_BASE = "https://proveyron.vercel.app/downloads/";
     private static final String USER_AGENT = "LeanMirror-OTA";
 
     interface ProgressListener {
@@ -163,19 +160,8 @@ final class OtaUpdater {
     UpdateInfo findUpdate() throws Exception {
         final long installed = installedVersionCode(context);
 
-        // Primary: manifest hosted on the Android Hub (Vercel). If the manifest answers
-        // successfully, its answer is authoritative (no update or an update).
-        try {
-            UpdateInfo info = vercelUpdate();
-            if (info.versionCode > installed) return info;
-            return null;
-        } catch (Exception ignored) {
-            // Hub unavailable/invalid: fall through to the GitHub releases fallback below.
-        }
-
-        // Fallback: GitHub tags. Tags are fetched individually below: a freshly published
-        // release can lag in the repository-wide /releases list in a shared repo while
-        // /releases/tags/{tag} works.
+        // Tags are fetched individually below: a freshly published release can lag in the
+        // repository-wide /releases list in a shared repo while /releases/tags/{tag} works.
         boolean tagLookupOk = true;
         List<TagCandidate> candidates = Collections.emptyList();
         try {
@@ -232,18 +218,6 @@ final class OtaUpdater {
             }
         }
         return null;
-    }
-
-    private UpdateInfo vercelUpdate() throws Exception {
-        String url = VERCEL_MANIFEST_URL + "?t=" + System.currentTimeMillis();
-        Manifest manifest = parseManifest(new JSONObject(getText(url, "application/json")));
-        if (!manifest.packageName.equals(context.getPackageName())) {
-            throw new OtaException("manifest belongs to another app (" + manifest.packageName + ")");
-        }
-        String apkUrl = VERCEL_APK_BASE + manifest.apk;
-        String tag = TAG_PREFIX + manifest.versionCode;
-        return new UpdateInfo(manifest.versionCode, manifest.versionName, tag,
-                manifest.apk, apkUrl, manifest.sha256, manifest.notes);
     }
 
     /** Newer LeanMirror tags, highest versionCode first (at most five). */
@@ -571,7 +545,7 @@ final class OtaUpdater {
             }
             if (code < 200 || code >= 300) {
                 conn.disconnect();
-                throw new IOException("server returned HTTP " + code);
+                throw new IOException("GitHub returned HTTP " + code);
             }
             return conn;
         }

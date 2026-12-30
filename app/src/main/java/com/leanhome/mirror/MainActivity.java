@@ -2,10 +2,8 @@ package com.leanhome.mirror;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -118,6 +116,14 @@ public class MainActivity extends Activity {
     private static final int COL_ACCENT = 0xFF6FA8FF;
     private static final int COL_STROKE = 0x22FFFFFF;
 
+    /**
+     * Single global corner radius (dp) shared by every rounded surface in the app: cards, text
+     * and icon buttons, inputs, status card, stop button, scale chips, count badge, toast,
+     * update modal and settings controls. Circles (status dot, device glyphs) stay circular.
+     * Half of the original 18dp main-card radius.
+     */
+    private static final float RADIUS_DP = 9f;
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private Typeface tfRegular, tfBold;
@@ -214,7 +220,10 @@ public class MainActivity extends Activity {
     private boolean rotateHintShown = false;
     private boolean updateChecking = false;
     private boolean autoUpdateChecked = false;
-    private AlertDialog updateDialog;
+    /** Root of the in-app update modal currently attached to rootFrame, or null when none is open. */
+    private View updateDialog;
+    /** Back/scrim dismisses the current update modal only when true (false while downloading). */
+    private boolean updateDialogCancelable = false;
 
     // Remote cursor in normalized source-screen coordinates (0..1).
     private float cursorU = 0.5f, cursorV = 0.5f;
@@ -420,10 +429,13 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (updateDialog != null) {
             try {
-                updateDialog.dismiss();
+                ViewGroup parent = updateDialog.getParent() instanceof ViewGroup
+                        ? (ViewGroup) updateDialog.getParent() : null;
+                if (parent != null) parent.removeView(updateDialog);
             } catch (Throwable ignored) {
             }
             updateDialog = null;
+            updateDialogCancelable = false;
         }
         if (discoveryHandler != null) discoveryHandler.removeCallbacksAndMessages(null);
         if (discoveryThread != null) {
@@ -458,20 +470,21 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private GradientDrawable rounded(int color, float radiusDp, int strokeColor) {
+    /** Every rounded background goes through here, so all surfaces share RADIUS_DP exactly. */
+    private GradientDrawable rounded(int color, int strokeColor) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(dp(radiusDp));
+        g.setCornerRadius(dp(RADIUS_DP));
         if (strokeColor != 0) g.setStroke(Math.max(1, dp(1)), strokeColor);
         return g;
     }
 
     private StateListDrawable focusableBg(int normal, int pressed, int focused,
-                                          float radiusDp, int normalStroke, int focusStroke) {
+                                          int normalStroke, int focusStroke) {
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, rounded(focused, radiusDp, focusStroke));
-        s.addState(new int[]{android.R.attr.state_pressed}, rounded(pressed, radiusDp, focusStroke));
-        s.addState(new int[]{}, rounded(normal, radiusDp, normalStroke));
+        s.addState(new int[]{android.R.attr.state_focused}, rounded(focused, focusStroke));
+        s.addState(new int[]{android.R.attr.state_pressed}, rounded(pressed, focusStroke));
+        s.addState(new int[]{}, rounded(normal, normalStroke));
         return s;
     }
 
@@ -497,7 +510,7 @@ public class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(16), dp(14), dp(16), dp(14));
-        c.setBackground(rounded(COL_CARD, 18, COL_STROKE));
+        c.setBackground(rounded(COL_CARD, COL_STROKE));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(6);
@@ -511,11 +524,25 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    /** Subtle secondary button (Not now / OK / normal settings actions). */
     private TextView textButton(String label, View.OnClickListener click) {
         TextView b = tv(label, 13, COL_TEXT, true);
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(14), dp(11), dp(14), dp(11));
-        b.setBackground(focusableBg(0xFF18324F, 0xFF214674, 0xFF214674, 12, 0x22FFFFFF, COL_ACCENT));
+        b.setBackground(focusableBg(0xFF18324F, 0xFF214674, 0xFF214674, 0x22FFFFFF, COL_ACCENT));
+        b.setClickable(true);
+        b.setFocusable(true);
+        attachOkKey(b);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    /** Accent primary button used by the update modal (Update / Open settings). */
+    private TextView primaryButton(String label, View.OnClickListener click) {
+        TextView b = tv(label, 14, Color.WHITE, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(20), dp(12), dp(20), dp(12));
+        b.setBackground(focusableBg(0xFF2A5FB8, 0xFF3470D6, 0xFF3674DE, 0x33FFFFFF, 0xFFBBD6FF));
         b.setClickable(true);
         b.setFocusable(true);
         attachOkKey(b);
@@ -529,7 +556,7 @@ public class MainActivity extends Activity {
         iv.setColorFilter(COL_TEXT);
         iv.setScaleType(ImageView.ScaleType.CENTER);
         iv.setPadding(dp(11), dp(11), dp(11), dp(11));
-        iv.setBackground(focusableBg(0xFF0E1D33, 0xFF16325A, 0xFF16325A, 16, 0x2AFFFFFF, COL_ACCENT));
+        iv.setBackground(focusableBg(0xFF0E1D33, 0xFF16325A, 0xFF16325A, 0x2AFFFFFF, COL_ACCENT));
         iv.setContentDescription(contentDesc);
         iv.setFocusable(true);
         iv.setClickable(true);
@@ -574,7 +601,7 @@ public class MainActivity extends Activity {
         e.setSingleLine(true);
         e.setInputType(inputType);
         e.setPadding(dp(12), dp(11), dp(12), dp(11));
-        e.setBackground(rounded(0xFF0A1627, 12, 0x22FFFFFF));
+        e.setBackground(rounded(0xFF0A1627, 0x22FFFFFF));
         return e;
     }
 
@@ -732,7 +759,7 @@ public class MainActivity extends Activity {
         statusCard.setOrientation(LinearLayout.HORIZONTAL);
         statusCard.setGravity(Gravity.CENTER_VERTICAL);
         statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        statusCard.setBackground(rounded(COL_CARD, 16, COL_STROKE));
+        statusCard.setBackground(rounded(COL_CARD, COL_STROKE));
         statusDot = new View(this);
         setStatusDotColor(0xFF6FA8FF);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
@@ -746,7 +773,7 @@ public class MainActivity extends Activity {
         stopButton = tv(getString(R.string.stop_button), 12.5f, Color.WHITE, true);
         stopButton.setGravity(Gravity.CENTER);
         stopButton.setPadding(dp(14), dp(9), dp(14), dp(9));
-        stopButton.setBackground(focusableBg(0xFF1E3A63, 0xFF28507F, 0xFF28507F, 11, 0x33FFFFFF, COL_ACCENT));
+        stopButton.setBackground(focusableBg(0xFF1E3A63, 0xFF28507F, 0xFF28507F, 0x33FFFFFF, COL_ACCENT));
         stopButton.setClickable(true);
         stopButton.setFocusable(true);
         stopButton.setVisibility(View.GONE);
@@ -777,26 +804,32 @@ public class MainActivity extends Activity {
         sectionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sectionRow.addView(sectionTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Count badge is a 38dp square (same height as the 38dp refresh icon button) with the
+        // number centered, so both controls line up exactly in the header.
+        final int headerControlSize = dp(38);
         deviceCountBadge = tv("0", 12, COL_ACCENT, true);
         deviceCountBadge.setGravity(Gravity.CENTER);
-        deviceCountBadge.setMinWidth(dp(28));
-        deviceCountBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
-        deviceCountBadge.setBackground(rounded(0x1F6FA8FF, 99, 0x336FA8FF));
+        deviceCountBadge.setIncludeFontPadding(false);
+        deviceCountBadge.setBackground(rounded(0x1F6FA8FF, 0x336FA8FF));
         deviceCountBadge.setVisibility(View.GONE);
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                headerControlSize, headerControlSize);
         badgeLp.rightMargin = dp(8);
+        badgeLp.gravity = Gravity.CENTER_VERTICAL;
         sectionRow.addView(deviceCountBadge, badgeLp);
-        TextView refresh = textButton(getString(R.string.devices_refresh), new View.OnClickListener() {
+        ImageView refreshButton = makeIconButton(R.drawable.ic_refresh, getString(R.string.devices_refresh));
+        refreshButton.setPadding(dp(7), dp(7), dp(7), dp(7));
+        refreshButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 triggerDiscoveryNow();
             }
         });
-        refresh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        refresh.setPadding(dp(12), dp(8), dp(12), dp(8));
-        sectionRow.addView(refresh, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(
+                headerControlSize, headerControlSize);
+        refreshLp.leftMargin = dp(2);
+        refreshLp.gravity = Gravity.CENTER_VERTICAL;
+        sectionRow.addView(refreshButton, refreshLp);
         body.addView(sectionRow, secLp);
 
         deviceRows = new LinearLayout(this);
@@ -1179,7 +1212,7 @@ public class MainActivity extends Activity {
         toastView = tv("", 15, Color.WHITE, true);
         toastView.setGravity(Gravity.CENTER);
         toastView.setPadding(dp(20), dp(10), dp(20), dp(10));
-        toastView.setBackground(rounded(0xF212294A, 24, 0x44FFFFFF));
+        toastView.setBackground(rounded(0xF212294A, 0x44FFFFFF));
         toastView.setVisibility(View.GONE);
         FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -1334,7 +1367,7 @@ public class MainActivity extends Activity {
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(dp(10), dp(14), dp(10), dp(12));
         card.setMinimumHeight(dp(150));
-        card.setBackground(focusableBg(COL_CARD, COL_CARD_PRESSED, 0xFF16325A, 18, COL_STROKE, COL_ACCENT));
+        card.setBackground(focusableBg(COL_CARD, COL_CARD_PRESSED, 0xFF16325A, COL_STROKE, COL_ACCENT));
         card.setClickable(true);
         card.setFocusable(true);
         attachOkKey(card);
@@ -1401,7 +1434,7 @@ public class MainActivity extends Activity {
     private void styleScaleChip(TextView tv, boolean selected, boolean focused) {
         tv.setTextColor(selected ? Color.WHITE : 0xFF93A9C6);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(11));
+        bg.setCornerRadius(dp(RADIUS_DP));
         bg.setColor(selected ? 0xFF1C3B68 : COL_CARD);
         bg.setStroke(Math.max(focused ? 2 : 1, dp(1)),
                 focused ? COL_ACCENT : (selected ? 0x33FFFFFF : 0x1FFFFFFF));
@@ -1864,8 +1897,8 @@ public class MainActivity extends Activity {
         boolean running = MirrorService.running;
         if (statusCard != null) {
             statusCard.setBackground(running
-                    ? rounded(0xFF0F233A, 16, 0x556FA8FF)
-                    : rounded(COL_CARD, 16, COL_STROKE));
+                    ? rounded(0xFF0F233A, 0x556FA8FF)
+                    : rounded(COL_CARD, COL_STROKE));
         }
         if (stopButton != null) stopButton.setVisibility(running ? View.VISIBLE : View.GONE);
         setStatusDotColor(running ? 0xFF4ADE80 : 0xFF6FA8FF);
@@ -2193,6 +2226,11 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------------------------------------
     @Override
     public void onBackPressed() {
+        if (updateDialog != null) {
+            // Back closes only cancelable update modals; a running download keeps the modal up.
+            if (updateDialogCancelable) dismissUpdateDialog();
+            return;
+        }
         if (settingsOpen) {
             closeSettings();
             return;
@@ -2291,6 +2329,11 @@ public class MainActivity extends Activity {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 // Raw key trace (before focus/view handling) so any remote's keys can be mapped.
             }
+            if (updateDialog != null && kc != KeyEvent.KEYCODE_HOME && kc != KeyEvent.KEYCODE_POWER) {
+                // The update modal is the topmost layer: D-pad/OK/Back drive its buttons even if a
+                // cast is active behind it, instead of being forwarded to the phone.
+                return super.dispatchKeyEvent(event);
+            }
             if (streaming && kc != KeyEvent.KEYCODE_HOME && kc != KeyEvent.KEYCODE_POWER) {
                 // While casting every remote key is a phone control key, handled here before any
                 // view can consume it (focus/tab state can never block the remote).
@@ -2320,7 +2363,7 @@ public class MainActivity extends Activity {
     /** Air-mouse / mouse pointer while casting: the pointer position drives the phone cursor. */
 
     private boolean handleTvPointerMotion(MotionEvent ev) {
-        if (!isTv || !streaming || server == null) return false;
+        if (!isTv || !streaming || server == null || updateDialog != null) return false;
         if ((ev.getSource() & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE) return false;
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_MOVE) {
@@ -2342,7 +2385,7 @@ public class MainActivity extends Activity {
      * phone Back. The TV box's own pointer shows where the cursor is; nothing is drawn on top.
      */
     private boolean handleTvPointerClick(MotionEvent ev) {
-        if (!isTv || !streaming || server == null) return false;
+        if (!isTv || !streaming || server == null || updateDialog != null) return false;
         if ((ev.getSource() & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE) return false;
         int action = ev.getActionMasked();
         float x = ev.getX(), y = ev.getY();
@@ -2626,42 +2669,6 @@ public class MainActivity extends Activity {
     // OTA updates (GitHub Releases, same release contract as RTA 31 / Universal EQ)
     // ---------------------------------------------------------------------------------------------
 
-    private TextView makeUpdateButton(boolean tvStyle) {
-        final TextView b = new TextView(this);
-        b.setText(R.string.update_check);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, tvStyle ? 14 : 13);
-        b.setGravity(Gravity.CENTER);
-        b.setClickable(true);
-        b.setFocusable(true);
-        b.setPadding(dp(14), dp(12), dp(14), dp(12));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (tvStyle) {
-            lp.topMargin = dp(18);
-            b.setTextColor(0xFFEAF1FA);
-            b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setBackground(rounded(0xFF18324F, 10, 0x22FFFFFF));
-            b.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                @Override
-                public void onFocusChange(View v, boolean hasFocus) {
-                    v.setBackground(rounded(hasFocus ? 0xFF254B78 : 0xFF18324F, 10,
-                            hasFocus ? 0x88FFFFFF : 0x22FFFFFF));
-                }
-            });
-        } else {
-            lp.topMargin = dp(8);
-            b.setTextColor(0xFF9FB6D2);
-        }
-        b.setLayoutParams(lp);
-        b.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                maybeCheckUpdates(true);
-            }
-        });
-        return b;
-    }
-
     /** Silent launch check, once per Activity session; skipped while a cast is active. */
     private void maybeAutoCheckUpdates() {
         if (autoUpdateChecked || streaming || isFinishing() || updateDialog != null) return;
@@ -2712,72 +2719,230 @@ public class MainActivity extends Activity {
         t.start();
     }
 
+    /**
+     * App-styled modal used by every update flow (prompt, download progress, install permission,
+     * error). It is attached to rootFrame as the topmost layer (dimmed scrim + centered rounded
+     * card) and replaces the native AlertDialog chrome. Only one instance is tracked by
+     * updateDialog at a time so auto/manual checks never clash.
+     */
+    private final class UpdateModal {
+        final FrameLayout overlay;
+        final LinearLayout card;
+        final TextView titleView;
+        final TextView subtitleView;
+        final TextView messageView;
+        final TextView progressView;
+        final ProgressBar progressBar;
+        final LinearLayout progressBox;
+        final LinearLayout actions;
+        final boolean cancelable;
+        TextView primaryAction;
+
+        UpdateModal(boolean cancelable) {
+            this.cancelable = cancelable;
+            overlay = new FrameLayout(MainActivity.this);
+            overlay.setBackgroundColor(0xB3000000);
+            overlay.setClickable(true);
+            overlay.setFocusable(true);
+            overlay.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (cancelable && updateDialog == overlay) dismissUpdateDialog();
+                }
+            });
+
+            card = new LinearLayout(MainActivity.this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(22), dp(20), dp(22), dp(18));
+            card.setBackground(rounded(COL_CARD, 0x33FFFFFF));
+            card.setClickable(true);
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    // Swallow clicks on the card so only the scrim dismisses a cancelable modal.
+                }
+            });
+
+            titleView = tv("", 20, Color.WHITE, true);
+            titleView.setLineSpacing(0, 1.05f);
+            card.addView(titleView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            subtitleView = tv("", 13, COL_ACCENT, true);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = dp(3);
+            card.addView(subtitleView, subLp);
+
+            // Notes can be long: scroll inside the card, capped to 42% of the screen height.
+            ScrollView scroll = new ScrollView(MainActivity.this) {
+                @Override
+                protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                    int maxH = Math.max(dp(80),
+                            Math.round(getResources().getDisplayMetrics().heightPixels * 0.42f));
+                    super.onMeasure(widthMeasureSpec,
+                            View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+                }
+            };
+            scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            scroll.setClipToPadding(false);
+            LinearLayout content = new LinearLayout(MainActivity.this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            messageView = tv("", 14, 0xFFC8D6E8, false);
+            messageView.setLineSpacing(0, 1.18f);
+            content.addView(messageView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            progressBox = new LinearLayout(MainActivity.this);
+            progressBox.setOrientation(LinearLayout.VERTICAL);
+            progressView = tv("", 13.5f, COL_MUTED, false);
+            progressBox.addView(progressView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            progressBar = new ProgressBar(MainActivity.this, null,
+                    android.R.attr.progressBarStyleHorizontal);
+            progressBar.setMax(100);
+            progressBar.setIndeterminate(false);
+            progressBar.setProgress(0);
+            progressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(COL_ACCENT));
+            progressBar.setProgressBackgroundTintList(
+                    android.content.res.ColorStateList.valueOf(0xFF1E3554));
+            progressBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(COL_ACCENT));
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+            pbLp.topMargin = dp(12);
+            progressBox.addView(progressBar, pbLp);
+            content.addView(progressBox, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            scroll.addView(content, new ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            scrollLp.topMargin = dp(12);
+            card.addView(scroll, scrollLp);
+
+            actions = new LinearLayout(MainActivity.this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            actLp.topMargin = dp(18);
+            card.addView(actions, actLp);
+        }
+
+        void setText(String title, String subtitle, String message) {
+            titleView.setText(title);
+            boolean hasSub = subtitle != null && !subtitle.isEmpty();
+            subtitleView.setText(hasSub ? subtitle : "");
+            subtitleView.setVisibility(hasSub ? View.VISIBLE : View.GONE);
+            boolean hasMsg = message != null && !message.isEmpty();
+            messageView.setText(hasMsg ? message : "");
+            messageView.setVisibility(hasMsg ? View.VISIBLE : View.GONE);
+            progressBox.setVisibility(View.GONE);
+        }
+
+        void showProgress(String status, int percent, boolean indeterminate) {
+            messageView.setVisibility(View.GONE);
+            subtitleView.setVisibility(View.GONE);
+            progressBox.setVisibility(View.VISIBLE);
+            progressView.setText(status);
+            progressBar.setIndeterminate(indeterminate);
+            if (!indeterminate) progressBar.setProgress(Math.max(0, Math.min(100, percent)));
+        }
+
+        /** Adds a button; the first button added receives TV focus when the modal opens. */
+        TextView addAction(String label, boolean primary, View.OnClickListener click) {
+            TextView b = primary ? primaryButton(label, click) : textButton(label, click);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (actions.getChildCount() > 0) lp.leftMargin = dp(10);
+            actions.addView(b, lp);
+            if (primaryAction == null) primaryAction = b;
+            return b;
+        }
+
+        void show() {
+            if (rootFrame == null || isFinishing()) return;
+            // Only one update modal at a time.
+            dismissUpdateDialog();
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int cardW = Math.min(dp(520), screenW - dp(40));
+            FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                    cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            overlay.addView(card, cardLp);
+            updateDialog = overlay;
+            updateDialogCancelable = cancelable;
+            rootFrame.addView(overlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            overlay.setAlpha(0f);
+            overlay.animate().alpha(1f).setDuration(150L).start();
+            if (isTv) {
+                final View target = primaryAction != null ? primaryAction
+                        : (actions.getChildCount() > 0 ? actions.getChildAt(0) : null);
+                if (target != null) {
+                    target.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (updateDialog == overlay) target.requestFocus();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /** Removes the current in-app update modal (if any) and restores TV focus. */
+    private void dismissUpdateDialog() {
+        View d = updateDialog;
+        updateDialog = null;
+        updateDialogCancelable = false;
+        if (d != null) {
+            try {
+                ViewGroup parent = d.getParent() instanceof ViewGroup ? (ViewGroup) d.getParent() : null;
+                if (parent != null) parent.removeView(d);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (isTv && !streaming) {
+            if (settingsOpen && closeSettingsButton != null) closeSettingsButton.requestFocus();
+            else focusDefault();
+        }
+    }
+
     private void showUpdatePrompt(final OtaUpdater.UpdateInfo info) {
         if (isFinishing() || updateDialog != null) return;
         String notes = info.notes != null && !info.notes.trim().isEmpty()
                 ? info.notes.trim() : getString(R.string.update_notes_fallback);
-        String message = getString(R.string.update_version, info.versionName) + "\n\n" + notes
-                + "\n\n" + getString(R.string.update_prompt);
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle(R.string.update_title)
-                .setMessage(message)
-                .setPositiveButton(R.string.update_now, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        startUpdateDownload(info);
-                    }
-                })
-                .setNegativeButton(R.string.update_later, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (prefs != null) {
-                            prefs.edit().putLong("updateDismissedVersion", info.versionCode).apply();
-                        }
-                    }
-                });
-        AlertDialog d = b.create();
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+        final UpdateModal modal = new UpdateModal(true);
+        modal.setText(getString(R.string.update_title),
+                getString(R.string.update_version, info.versionName),
+                notes + "\n\n" + getString(R.string.update_prompt));
+        modal.addAction(getString(R.string.update_now), true, new View.OnClickListener() {
             @Override
-            public void onDismiss(DialogInterface dialog) {
-                if (updateDialog == dialog) updateDialog = null;
+            public void onClick(View v) {
+                startUpdateDownload(info);
             }
         });
-        updateDialog = d;
-        d.show();
+        modal.addAction(getString(R.string.update_later), false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (prefs != null) {
+                    prefs.edit().putLong("updateDismissedVersion", info.versionCode).apply();
+                }
+                dismissUpdateDialog();
+            }
+        });
+        modal.show();
     }
 
     private void startUpdateDownload(final OtaUpdater.UpdateInfo info) {
         if (isFinishing()) return;
-        final LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(22);
-        box.setPadding(pad, dp(10), pad, dp(6));
-        final TextView status = new TextView(this);
-        status.setText(getString(R.string.update_downloading, 0));
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        box.addView(status);
-        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(100);
-        bar.setIndeterminate(false);
-        bar.setProgress(0);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(14);
-        box.addView(bar, blp);
-
-        final AlertDialog progress = new AlertDialog.Builder(this)
-                .setTitle(R.string.update_title)
-                .setView(box)
-                .setCancelable(false)
-                .create();
-        progress.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface dialog) {
-                if (updateDialog == dialog) updateDialog = null;
-            }
-        });
-        updateDialog = progress;
-        progress.show();
+        final UpdateModal modal = new UpdateModal(false);
+        modal.setText(getString(R.string.update_title),
+                getString(R.string.update_version, info.versionName), "");
+        modal.showProgress(getString(R.string.update_downloading, 0), 0, false);
+        modal.show();
+        final View progress = updateDialog; // identity token for the download callbacks
 
         final Context appCtx = getApplicationContext();
         Thread t = new Thread(new Runnable() {
@@ -2793,12 +2958,10 @@ public class MainActivity extends Activity {
                                 public void run() {
                                     if (updateDialog != progress) return;
                                     if (percent >= 0) {
-                                        bar.setIndeterminate(false);
-                                        bar.setProgress(percent);
-                                        status.setText(getString(R.string.update_downloading, percent));
+                                        modal.showProgress(getString(R.string.update_downloading, percent),
+                                                percent, false);
                                     } else {
-                                        bar.setIndeterminate(true);
-                                        status.setText(R.string.update_verifying);
+                                        modal.showProgress(getString(R.string.update_verifying), 0, true);
                                     }
                                 }
                             });
@@ -2809,10 +2972,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             if (isFinishing() || isDestroyed()) return;
-                            if (updateDialog == progress) {
-                                updateDialog = null;
-                                progress.dismiss();
-                            }
+                            if (updateDialog == progress) dismissUpdateDialog();
                             try {
                                 updater.install(apk);
                             } catch (OtaUpdater.InstallPermissionRequired e) {
@@ -2827,10 +2987,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             if (isFinishing() || isDestroyed()) return;
-                            if (updateDialog == progress) {
-                                updateDialog = null;
-                                progress.dismiss();
-                            }
+                            if (updateDialog == progress) dismissUpdateDialog();
                             showUpdateError(e.getMessage() != null ? e.getMessage() : e.toString());
                         }
                     });
@@ -2843,44 +3000,38 @@ public class MainActivity extends Activity {
 
     private void showInstallPermission() {
         if (isFinishing() || updateDialog != null) return;
-        AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle(R.string.update_title)
-                .setMessage(R.string.update_permission)
-                .setPositiveButton(R.string.update_settings, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        try {
-                            new OtaUpdater(getApplicationContext()).openInstallSettings();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                })
-                .setNegativeButton(R.string.update_later, null)
-                .create();
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+        final UpdateModal modal = new UpdateModal(true);
+        modal.setText(getString(R.string.update_title), "", getString(R.string.update_permission));
+        modal.addAction(getString(R.string.update_settings), true, new View.OnClickListener() {
             @Override
-            public void onDismiss(DialogInterface dialog) {
-                if (updateDialog == dialog) updateDialog = null;
+            public void onClick(View v) {
+                dismissUpdateDialog();
+                try {
+                    new OtaUpdater(getApplicationContext()).openInstallSettings();
+                } catch (Throwable ignored) {
+                }
             }
         });
-        updateDialog = d;
-        d.show();
+        modal.addAction(getString(R.string.update_later), false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissUpdateDialog();
+            }
+        });
+        modal.show();
     }
 
     private void showUpdateError(String message) {
         if (isFinishing() || updateDialog != null) return;
-        AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle(R.string.update_title)
-                .setMessage(getString(R.string.update_error, message == null ? "" : message))
-                .setPositiveButton(android.R.string.ok, null)
-                .create();
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+        final UpdateModal modal = new UpdateModal(true);
+        modal.setText(getString(R.string.update_title), "",
+                getString(R.string.update_error, message == null ? "" : message));
+        modal.addAction(getString(android.R.string.ok), false, new View.OnClickListener() {
             @Override
-            public void onDismiss(DialogInterface dialog) {
-                if (updateDialog == dialog) updateDialog = null;
+            public void onClick(View v) {
+                dismissUpdateDialog();
             }
         });
-        updateDialog = d;
-        d.show();
+        modal.show();
     }
 }

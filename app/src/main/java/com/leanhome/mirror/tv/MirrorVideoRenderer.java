@@ -21,22 +21,21 @@ import java.util.PriorityQueue;
 /**
  * H.264 decoder + renderer for LeanMirror.
  *
- * Frames are queued to the Amlogic hardware decoder as soon as they arrive. Decoded buffers are
- * released to the SurfaceView at a time derived from the audio master clock, so the picture and the
- * phone's audio stay locked together while still keeping buffering minimal.
+ * Two scheduling modes:
+ *  - Movie (stability + 1:1 A/V sync): frames are fed to the decoder ahead of their audio-clock due
+ *    time and decoded buffers are released 16 ms before their matching audio is audible, after the
+ *    audio playout anchor exists.
+ *  - Game (minimum latency): frames are queued to the Amlogic hardware decoder and released to the
+ *    SurfaceView immediately as they decode; the game path never waits for the audio clock/anchor
+ *    (slight audio desync is accepted in exchange for the lowest glass-to-glass latency).
  */
 public final class MirrorVideoRenderer {
-    /** How early a frame is released before its audio time to cover vsync + panel scanout. */
+    /** Movie: how early a frame is released before its audio time to cover vsync + scanout. */
     private static final long VIDEO_LEAD_NS = 16_000_000L;
-    private static final long VIDEO_LEAD_LOW_LATENCY_NS = 8_000_000L;
-    /** Never hold unfinished video longer than this because of a stale audio anchor. */
-    private static final long MAX_VIDEO_DELAY_NS = 350_000_000L;
-    /** High-latency (movie) sessions hold video up to this far behind the audio clock. */
+    /** Movie: never hold unfinished video longer than this because of a stale audio anchor. */
     private static final long MAX_VIDEO_DELAY_HIGH_LATENCY_NS = 900_000_000L;
-    /** High-latency sessions feed the decoder this long before the frame's scheduled due time. */
+    /** Movie: feed the decoder this long before the frame's scheduled audio-clock due time. */
     private static final long FEED_LEAD_NS = 30_000_000L;
-    /** Game sessions feed the decoder closer to the audio due time (lower queue latency). */
-    private static final long FEED_LEAD_GAME_NS = 24_000_000L;
     /** Minimum spacing between two surface releases; prevents same-vsync double releases. */
     private static final long MIN_RELEASE_GAP_NS = 12_000_000L;
     /** Max queued encoded frames waiting for decoder input buffers (low-latency session).
@@ -417,8 +416,8 @@ public final class MirrorVideoRenderer {
             }
             awaitingKeyframe = false;
         }
-        // High-latency (movie) sessions queue more encoded frames so Wi-Fi bursts and complex
-        // scenes never force a drop; low-latency sessions keep the queue short.
+        // Movie sessions queue more encoded frames so Wi-Fi bursts and complex scenes never force a
+        // drop; game sessions keep the queue short so frames are decoded immediately.
         int maxPending = lowLatencyMode ? MAX_PENDING_FRAMES : MAX_PENDING_FRAMES_HIGH_LATENCY;
         if (pendingInput.size() >= maxPending) {
             // Never drop an isolated P-frame (that corrupts prediction and shows blocks until the
@@ -441,44 +440,46 @@ public final class MirrorVideoRenderer {
         MediaCodec codec = decoder;
         if (codec == null) return;
         while (!freeInputs.isEmpty() && !pendingInput.isEmpty()) {
-            // High-latency (movie) sessions: keep encoded frames queued and only feed the decoder
-            // shortly before their audio-clock due time. The decoder's output buffer pool is small
-            // (it would stall if we decoded 200+ ms early), while encoded frames are tiny.
             FrameMsg head = pendingInput.peekFirst();
-            if (head != null && audioClock != null && audioClock.isActive() && !audioClock.hasAnchor()) {
-                // Wait briefly for the audio playout anchor before decoding/releasing video so the
-                // session starts A/V-synced. If audio never anchors (or there is no audio), fall
-                // through after 900 ms and play video without it.
-                if (System.nanoTime() - sessionStartNs < 900_000_000L) {
-                    if (!feedWakeScheduled) {
-                        feedWakeScheduled = true;
-                        codecHandler.postDelayed(feedWake, 5L);
-                    }
-                    break;
-                }
-            }
-            if (head != null && head.ptsUs > 0 && audioClock != null) {
-                long audioTv = audioClock.tvTimeForPtsUs(head.ptsUs);
-                if (audioTv != Long.MIN_VALUE) {
-                    long leadNs = lowLatencyMode ? VIDEO_LEAD_LOW_LATENCY_NS : VIDEO_LEAD_NS;
-                    long due = audioTv - leadNs;
-                    // Big frames (key-frames ~250 KB, scene changes) decode slower: feed them
-                    // proportionally earlier (~12 ms per 50 KB, up to +60 ms) so they are always
-                    // decoded before their due time and never miss a vsync.
-                    long baseLead = lowLatencyMode ? FEED_LEAD_GAME_NS : FEED_LEAD_NS;
-                    long sizeAdd = Math.min(lowLatencyMode ? 30_000_000L : 60_000_000L, (long) head.len * 240L);
-                    long lead = baseLead + sizeAdd;
-                    long waitNs = due - lead - System.nanoTime();
-                    if (waitNs > 2_000_000L) {
+            if (!lowLatencyMode) {
+                // Movie sessions: wait briefly for the audio playout anchor before decoding/releasing
+                // video so the session starts A/V-synced. If audio never anchors (or there is no
+                // audio), fall through after 900 ms and play video without it.
+                if (head != null && audioClock != null && audioClock.isActive() && !audioClock.hasAnchor()) {
+                    if (System.nanoTime() - sessionStartNs < 900_000_000L) {
                         if (!feedWakeScheduled) {
                             feedWakeScheduled = true;
-                            long delayMs = Math.max(2L, Math.min(50L, waitNs / 1_000_000L - 2L));
-                            codecHandler.postDelayed(feedWake, delayMs);
+                            codecHandler.postDelayed(feedWake, 5L);
                         }
                         break;
                     }
                 }
+                // Movie sessions keep encoded frames queued and only feed the decoder shortly before
+                // their audio-clock due time. The decoder's output buffer pool is small (it would
+                // stall if we decoded 200+ ms early), while encoded frames are tiny.
+                if (head != null && head.ptsUs > 0 && audioClock != null) {
+                    long audioTv = audioClock.tvTimeForPtsUs(head.ptsUs);
+                    if (audioTv != Long.MIN_VALUE) {
+                        long due = audioTv - VIDEO_LEAD_NS;
+                        // Big frames (key-frames ~250 KB, scene changes) decode slower: feed them
+                        // proportionally earlier (~12 ms per 50 KB, up to +60 ms) so they are always
+                        // decoded before their due time and never miss a vsync.
+                        long sizeAdd = Math.min(60_000_000L, (long) head.len * 240L);
+                        long lead = FEED_LEAD_NS + sizeAdd;
+                        long waitNs = due - lead - System.nanoTime();
+                        if (waitNs > 2_000_000L) {
+                            if (!feedWakeScheduled) {
+                                feedWakeScheduled = true;
+                                long delayMs = Math.max(2L, Math.min(50L, waitNs / 1_000_000L - 2L));
+                                codecHandler.postDelayed(feedWake, delayMs);
+                            }
+                            break;
+                        }
+                    }
+                }
             }
+            // Game sessions skip every audio-clock gate above: frames are fed to the decoder and
+            // released immediately as they arrive/decode (minimum latency; slight A/V desync OK).
             Integer idxObj = freeInputs.pollFirst();
             if (idxObj == null) break;
             int idx = idxObj;
@@ -568,8 +569,8 @@ public final class MirrorVideoRenderer {
                             latLastLogNs = nowNs;
                         }
                     }
-                    // Both modes are audio-clocked: game mode uses a shorter lead, movie mode
-                    // uses a larger decode lead for stability. scheduleRender handles the hold.
+                    // Movie mode is audio-clocked (scheduleRender holds frames until 16 ms before
+                    // their audio time); game mode renders immediately without consulting audio.
                     scheduleRender(mc, index, info);
                 }
 
@@ -640,19 +641,21 @@ public final class MirrorVideoRenderer {
     private void scheduleRender(MediaCodec codec, int index, MediaCodec.BufferInfo info) {
         long now = System.nanoTime();
         long dueNs = now;
-        // Both modes are paced by the audio playout clock: game mode leads video by 8 ms,
-        // movie mode by 16 ms, so the frame reaches the display near its matching audio.
-        if (audioClock != null && info.presentationTimeUs > 0) {
-            long audioTv = audioClock.tvTimeForPtsUs(info.presentationTimeUs);
-            if (audioTv != Long.MIN_VALUE) {
-                dueNs = audioTv - (lowLatencyMode ? VIDEO_LEAD_LOW_LATENCY_NS : VIDEO_LEAD_NS);
-                long maxDelay = lowLatencyMode ? MAX_VIDEO_DELAY_NS : MAX_VIDEO_DELAY_HIGH_LATENCY_NS;
-                long delay = dueNs - now;
-                if (delay > maxDelay) {
-                    // Audio anchor is too far ahead/stale; never freeze video for long.
-                    dueNs = now + maxDelay;
-                } else if (delay < -100_000_000L) {
-                    dueNs = now; // way overdue (e.g. catch-up after stall): show immediately
+        if (!lowLatencyMode) {
+            // Movie mode is paced by the audio playout clock with a 16 ms lead, so each frame
+            // reaches the display together with its matching audio (1:1 A/V sync + stability).
+            // Game mode leaves dueNs = now: every decoded frame is shown as soon as possible.
+            if (audioClock != null && info.presentationTimeUs > 0) {
+                long audioTv = audioClock.tvTimeForPtsUs(info.presentationTimeUs);
+                if (audioTv != Long.MIN_VALUE) {
+                    dueNs = audioTv - VIDEO_LEAD_NS;
+                    long delay = dueNs - now;
+                    if (delay > MAX_VIDEO_DELAY_HIGH_LATENCY_NS) {
+                        // Audio anchor is too far ahead/stale; never freeze video for long.
+                        dueNs = now + MAX_VIDEO_DELAY_HIGH_LATENCY_NS;
+                    } else if (delay < -100_000_000L) {
+                        dueNs = now; // way overdue (e.g. catch-up after stall): show immediately
+                    }
                 }
             }
         }

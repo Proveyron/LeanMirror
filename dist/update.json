@@ -1,0 +1,8 @@
+{
+  "package": "com.leanhome.mirror",
+  "versionCode": 12,
+  "versionName": "3.2.2",
+  "apk": "LeanMirror-3.2.2-universal.apk",
+  "sha256": "e2bb5a4b85f4ae1771688a9abe523e36e06e677097767553634f3bbbde2d51a9",
+  "notes": "LeanMirror 3.2.2\n\n- OTA de volta ao GitHub Releases: o app volta a procurar atualizações em Proveyron/universal-eq-releases (tags leanmirror-v<versionCode>, update.json + APK nas releases), sem depender da Vercel.\n- Modo Filme = estabilidade + sincronia A/V 1:1: buffer de áudio de 200 ms com prefill de 150 ms antes do play, vídeo agendado pelo relógio de áudio (lead de 16 ms) e espera pelo âncora no início. Prioridade em zero underruns; 30 Mbps padrão, piso 24 Mbps.\n- Modo Jogo = latência mínima: vídeo renderizado imediatamente ao decodificar, sem esperar o relógio/âncora de áudio; áudio com buffer de 100 ms e prefill de 60 ms, sem underruns. 24 Mbps padrão, piso 18 Mbps; pequeno desvio de sincronia A/V é aceitável.\n- Diálogos de atualização no visual do app: aviso de nova versão, progresso de download com barra estilizada, permissão de instalação e erro agora são modais próprios (scrim escuro, card e botões do tema, Figtree, foco/OK no D-pad; Voltar só fecha quando cancelável).\n- \"Dispositivos online\": botão de atualizar somente com ícone (ícone de seta circular) e contador em badge quadrado de 38 dp, com a mesma altura do botão; badge oculto quando não há dispositivos.\n- Cantos arredondados globais: raio único de 9 dp em todos os cards, botões, campos, chips, status, toast, badge e modais (metade do raio anterior).\n\nAsset: LeanMirror-3.2.2-universal.apk (mesmo APK para TV e celular)."
+}

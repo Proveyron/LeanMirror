@@ -1,4 +1,4 @@
-# LeanMirror 3.2.1 — um APK universal para TV, PC e celular
+# LeanMirror 3.2.2 — um APK universal para TV, PC e celular
 
 **LeanMirror espelha a tela e o áudio de qualquer dispositivo Android para outro pela rede Wi-Fi local — 1080p60 de baixa latência, sem Miracast, sem dongle e sem precisar de internet para transmitir.** O mesmo APK roda em todos os aparelhos: cada um mantém um receptor sempre ligado em segundo plano, aparece na lista de dispositivos online e pode transmitir para qualquer outro (celular → TV, celular → celular, TV → celular, PC → TV etc.).
 
@@ -8,7 +8,7 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente em todos os dispositivos, conectados à mesma rede Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.2.1-universal.apk`** pelo [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
+1. Baixe **`LeanMirror-3.2.2-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
 2. Instale o **mesmo APK** em cada dispositivo que for participar (TV, celular, tablet ou PC Android) e abra o LeanMirror uma vez. O receptor fica ativo em segundo plano, inicia na inicialização do sistema e após atualizações — não é preciso deixar o app aberto para receber.
 3. Na página principal de qualquer aparelho, os dispositivos online aparecem como cartões com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele.
 4. Aceite o pedido de captura de tela + áudio do Android. O dispositivo que recebe abre a transmissão em tela cheia automaticamente.
@@ -22,7 +22,7 @@ O ícone de engrenagem fica fixo no canto superior direito da página principal 
 
 - **Este dispositivo:** nome exibido para os outros aparelhos, IP e modelo.
 - **Conexão manual:** IP + **Transmitir para este IP**.
-- **Qualidade:** **Modo jogo** (24 Mbps, piso 18 Mbps; buffer de áudio de 100 ms) ou **Filme** (padrão, 30 Mbps, piso 24 Mbps; buffer de áudio de 200 ms). Os dois modos sincronizam o vídeo pelo relógio de áudio (vídeo 8 ms adiantado no jogo e 16 ms no filme) para A/V 1:1; o modo jogo reduz a latência e o filme prioriza estabilidade.
+- **Qualidade:** **Modo jogo** (24 Mbps, piso 18 Mbps) ou **Filme** (padrão, 30 Mbps, piso 24 Mbps). **Filme = estabilidade + sincronia A/V 1:1:** buffer de áudio de 200 ms com prefill de 150 ms antes do `play()`, vídeo agendado pelo relógio de áudio com 16 ms de antecedência (sem underruns; latência de até ~500 ms é aceitável). **Jogo = latência mínima:** buffer de áudio de 100 ms com prefill de 60 ms e vídeo renderizado imediatamente ao decodificar, sem esperar o relógio de áudio nem o âncora de áudio (pequeno desvio de sincronia A/V é aceitável em troca da menor latência).
 - **Transmissão:** transmitir a tela inteira ou apenas um app.
 - **Escala da tela:** Preencher / Ajustar / Esticar. A mudança vale na hora, inclusive durante uma transmissão: o celular envia `GET http://<destino>:8080/scale?m=N` e o dispositivo que recebe também pode alternar com a tecla **MENU** do controle remoto.
 - **Controle remoto (opcional):** abre as Configurações de Acessibilidade do Android.
@@ -53,14 +53,13 @@ O áudio é capturado com o `MediaProjection` + **AudioPlaybackCapture** padrão
 - **Rotação:** corte fixo do VirtualDisplay evita falhas de redimensionamento; retrato aparece inteiro, paisagem usa Preencher 16:9 / Ajustar / Esticar.
 - **Bloco Configurações rápidas** (Quick Settings) para iniciar/parar a transmissão sem abrir o app.
 - **Atualizações OTA no app** e interface em inglês e português (Brasil), sem anúncios, sem telemetria.
+- **Diálogos de atualização no visual do app:** os avisos de nova versão, download com progresso, permissão de instalação e erro são modais próprios dentro da tela (scrim escuro, card e botões do tema, D-pad/OK no controle remoto), sem `AlertDialog` nativo.
+- **Cabeçalho "Dispositivos online":** botão de atualizar somente com ícone (`ic_refresh`) e contador em badge quadrado de 38 dp, ambos com a mesma altura; o badge fica oculto quando não há dispositivos.
+- **Cantos arredondados globais:** raio único de 9 dp em cards, botões, campos, chips, status, toast, badge e modais (metade do raio anterior de 18 dp); pontos de status e glifos de dispositivo continuam circulares.
 
 ## Atualizações no app (OTA)
 
-Enquanto a conta do GitHub estiver indisponível, o LeanMirror usa o Android Hub na Vercel como fonte principal de OTA:
-
-- Manifesto: **`https://proveyron.vercel.app/ota/leanmirror/update.json`**
-- APK: **`https://proveyron.vercel.app/downloads/<apk>`**
-- Se a Vercel não responder, o app ainda tenta o fallback pelas releases `leanmirror-v<versionCode>` em `Proveyron/universal-eq-releases`.
+LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` apenas nas releases marcadas com `leanmirror-v<versionCode>` — o mesmo contrato usado pelos outros apps do hub. As mesmas versões também são publicadas em `Proveyron/LeanMirror` (tag `v<versionName>`).
 
 - Verificação silenciosa na abertura (ignorada durante a transmissão), além do botão **Procurar atualizações** em **engrenagem → Atualizações**.
 - Cada versão publica `LeanMirror-<versionName>-universal.apk` e `update.json` (`package`, `versionCode`, `versionName`, `apk`, `sha256`, `notes`).
@@ -79,9 +78,9 @@ Enquanto a conta do GitHub estiver indisponível, o LeanMirror usa o Android Hub
 ### Rotação e qualidade
 
 - VirtualDisplay fixo (API 32+): criado uma vez em 2352x1920 e nunca redimensionado; na rotação o codificador recorta a área ativa (retrato 1268x2756 → 883x1920; paisagem 2756x1268 → 2352x1082) e reconecta o marcapasso GL persistente à nova superfície. API < 32 mantém o caminho de redimensionamento.
-- Modo Filme: VBR com pico de até 1,75x a média, GOP de 2 s, fila de envio assíncrona de 1 MB, buffer TCP de 512 KB, agendador de vídeo sincronizado ao relógio de áudio.
-- Modo Jogo: pull imediato do marcapasso + `eglSwapInterval(0)`, GOP de 1 s, fila de 512 KB, buffer TCP de 256 KB, folga de inicialização de 36 quadros, coalescência de quadros GL e Wi-Fi locks de alto desempenho nas duas pontas; fila de áudio limitada a ~60 ms.
-- Áudio: PCM estéreo 48 kHz, AudioTrack de baixa latência (45 ms), corte de pré-buffer, detecção de silêncio e ajuste proporcional de relógio.
+- Modo Filme: 30 Mbps padrão (piso 24 Mbps), VBR com pico de até 1,75x a média, GOP de 2 s, fila de envio assíncrona de 1 MB, buffer TCP de 512 KB, agendador de vídeo sincronizado ao relógio de áudio (lead de 16 ms) com espera pelo âncora de áudio no início.
+- Modo Jogo: 24 Mbps padrão (piso 18 Mbps), pull imediato do marcapasso + `eglSwapInterval(0)`, GOP de 1 s, fila de 512 KB, buffer TCP de 256 KB, folga de inicialização de 36 quadros, coalescência de quadros GL e Wi-Fi locks de alto desempenho nas duas pontas; fila de áudio limitada a 80 ms. No receptor, o vídeo do modo Jogo é renderizado imediatamente ao decodificar, sem aguardar o relógio/âncora de áudio.
+- Áudio: PCM estéreo 48 kHz, AudioTrack em modo de baixo consumo/baixa latência (mínimo do HAL ~42,75 ms), prefill antes do `play()`: **Filme** com buffer de 200 ms e prefill de 150 ms (estabilidade e sincronia 1:1, sem underruns); **Jogo** com buffer de 100 ms e prefill de 60 ms (latência mínima, sem underruns). Inclui corte de pré-buffer, detecção de silêncio e ajuste proporcional de relógio.
 
 ### Receptor sempre ligado e protocolo
 
@@ -100,7 +99,7 @@ Enquanto a conta do GitHub estiver indisponível, o LeanMirror usa o Android Hub
 | `VideoEncoder.java` + `GlPacer.java` | Codificador H.264, marcapasso persistente de 60 fps, fila assíncrona, recorte/reconexão do VirtualDisplay fixo |
 | `AudioCapture.java` | MediaProjection AudioPlaybackCapture + protetor de mudo do dispositivo que envia (sem helper/ADB) |
 | `ControlAccessibilityService.java` | Controle remoto opcional via acessibilidade → injeção de toque, ações globais e texto |
-| `OtaUpdater.java` + `UpdateInstallReceiver.java` | OTA com fonte principal na Vercel (`/ota/leanmirror/update.json` + `/downloads/`), fallback GitHub Releases; verificação SHA-256/pacote/versão/assinatura e PackageInstaller |
+| `OtaUpdater.java` + `UpdateInstallReceiver.java` | OTA via GitHub Releases: tags `leanmirror-v<versionCode>`, manifesto `update.json`, verificação SHA-256/pacote/versão/assinatura e PackageInstaller |
 | `CastTileService.java` + `QuickCastActivity.java` | Bloco Configurações rápidas para iniciar/parar a transmissão sem abrir o app |
 | `tv/MirrorGlRenderer.java` | Renderizador EGL/GLES com corte/ajuste/alongamento na GPU |
 | `tv/MirrorVideoRenderer.java` | Decodificador, agendador de relógio de áudio, filas de alta/baixa latência e ressincronização por keyframe |
@@ -117,7 +116,7 @@ Enquanto a conta do GitHub estiver indisponível, o LeanMirror usa o Android Hub
 gradlew.bat assembleRelease
 ```
 
-O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.2.1-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
+O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.2.2-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
 
 ## Notas
 

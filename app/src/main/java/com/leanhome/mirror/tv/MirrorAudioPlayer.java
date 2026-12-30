@@ -16,16 +16,25 @@ import java.util.ArrayDeque;
 /**
  * Plays the raw PCM16 stream sent by the LeanMirror phone app.
  *
- * Audio is the master clock for A/V sync: every chunk carries the phone capture timestamp (us) and
- * is written to a low-latency AudioTrack. A periodic query of AudioTrack.getTimestamp() maps the
- * phone timestamp timeline directly onto this TV's CLOCK_MONOTONIC, so the video renderer can display
- * each frame exactly when its matching audio is audible.
+ * Audio is the master clock for A/V sync in Movie mode: every chunk carries the phone capture
+ * timestamp (us) and is written to a low-latency AudioTrack. A periodic query of
+ * AudioTrack.getTimestamp() maps the phone timestamp timeline directly onto this TV's
+ * CLOCK_MONOTONIC, so the movie renderer can display each frame exactly when its matching audio
+ * is audible.
  *
- * Movie and game sessions share the same low-latency audio path (HAL-minimum 45 ms AudioTrack
- * buffer, 10 ms prebuffer). Network jitter and the phone's capture bursts are absorbed by an
- * app-side queue (up to 300 ms) so chunks are not constantly dropped; backlog above 40 ms is shed
- * silently whenever the oldest queued chunk is digital silence, and stale pre-roll is trimmed at
- * playback start. Clock anchor corrections are rate-limited so the video glides instead of jumping.
+ * Both modes use the HAL low-latency performance path (the TV's AudioTrack minimum is 2052 frames /
+ * ~42.75 ms) with a full startup prefill written BEFORE AudioTrack.play() so the track never starts
+ * dry (no startup underruns):
+ *  - Movie: STABILITY + 1:1 audio sync. Generous 200 ms track buffer and 150 ms prebuffer absorb
+ *    network jitter and TV CPU hiccups; latency is secondary to zero underruns and stable sync.
+ *  - Game: MINIMUM LATENCY. 100 ms track buffer and 60 ms prebuffer, paired with immediate video
+ *    rendering (MirrorVideoRenderer does not wait for the audio clock/anchor in game mode; slight
+ *    audio desync is acceptable).
+ *
+ * Network jitter and capture bursts are absorbed by an app-side queue so chunks are not constantly
+ * dropped; backlog above 40 ms is shed silently whenever the oldest queued chunk is digital silence,
+ * and stale pre-roll is trimmed at playback start. Clock anchor corrections are rate-limited so
+ * the movie video glides instead of jumping.
  */
 public final class MirrorAudioPlayer {
 
@@ -33,11 +42,18 @@ public final class MirrorAudioPlayer {
     public static final int CHANNELS = 2;
     public static final int FRAME_BYTES = CHANNELS * 2; // PCM16
 
-    // Game keeps the buffer close to the HAL minimum (lower A/V sync latency); movie uses a
-    // deeper buffer to absorb TV CPU/network hiccups for maximum stability at 30 Mbps.
-    private static final int GAME_AUDIO_BUFFER_MS = 100;
+    // MOVIE = stability + 1:1 audio-clock A/V sync. A 200 ms AudioTrack buffer with a 150 ms
+    // prefill (written before play()) gave zero underruns at 60 fps / 30 Mbps in earlier 60 fps
+    // measurements and tolerates TV/network stalls; latency up to ~500 ms is acceptable here.
     private static final int MOVIE_AUDIO_BUFFER_MS = 200;
-    private static final int DESIRED_PREBUFFER_MS = 30;
+    private static final int MOVIE_PREBUFFER_MS = 150;
+    // GAME = minimum latency. 100 ms buffer with a 60 ms prefill is the lowest measured setting
+    // that stayed underrun-free at 60 fps; the video path renders immediately without waiting for
+    // the audio clock/anchor (slight audio desync acceptable).
+    private static final int GAME_AUDIO_BUFFER_MS = 100;
+    private static final int GAME_PREBUFFER_MS = 60;
+    /** Extra wait beyond the prebuffer target before starting with whatever chunks arrived. */
+    private static final int PREBUFFER_WAIT_GRACE_MS = 120;
     /** Burst absorption cap for the app-side queue (no drops below this). */
     private static final int MAX_QUEUED_MS = 300;
     /** Backlog above this is shed one chunk at a time while the oldest chunk is silent. */
@@ -86,6 +102,7 @@ public final class MirrorAudioPlayer {
     private volatile boolean lowLatencyMode = false;
     private volatile boolean playbackStarted = false;
     private volatile int desiredBufferMs = MOVIE_AUDIO_BUFFER_MS;
+    private volatile int desiredPrebufferMs = MOVIE_PREBUFFER_MS;
     private volatile Socket socket;
     private volatile long queuedFrames = 0;
     private volatile long firstChunkQueuedAtNs = 0;
@@ -145,13 +162,14 @@ public final class MirrorAudioPlayer {
 
     public void start(Socket s, boolean lowLatency) {
         stop();
-        // Movie and game sessions use the same low-latency audio path (45 ms HAL-minimum buffer,
-        // 10 ms prebuffer, HAL low-latency performance mode). Movie mode differs only in video
-        // sync/buffering and encoder rate control, so both modes get the lowest audio latency.
-        int prebufferFrames = SAMPLE_RATE * DESIRED_PREBUFFER_MS / 1000;
+        // Movie: 200 ms buffer / 150 ms prefill for stability + 1:1 audio-clock sync.
+        // Game: 100 ms buffer / 60 ms prefill for minimum latency with an underrun-free track.
+        // In both cases the prefill is written into the AudioTrack BEFORE play().
         lowLatencyMode = lowLatency;
         playbackStarted = false;
         desiredBufferMs = lowLatency ? GAME_AUDIO_BUFFER_MS : MOVIE_AUDIO_BUFFER_MS;
+        desiredPrebufferMs = lowLatency ? GAME_PREBUFFER_MS : MOVIE_PREBUFFER_MS;
+        int prebufferFrames = SAMPLE_RATE * desiredPrebufferMs / 1000;
         socket = s;
         running = true;
         synchronized (queueLock) {
@@ -202,7 +220,7 @@ public final class MirrorAudioPlayer {
         clockThread.start();
     }
 
-    private volatile int prebufferFramesCurrent = SAMPLE_RATE * DESIRED_PREBUFFER_MS / 1000;
+    private volatile int prebufferFramesCurrent = SAMPLE_RATE * MOVIE_PREBUFFER_MS / 1000;
 
     public void stop() {
         running = false;
@@ -280,9 +298,8 @@ public final class MirrorAudioPlayer {
             byte[] hdr = new byte[MirrorProto.AUDIO_HEADER_SIZE];
             final int maxQueued = SAMPLE_RATE * MAX_QUEUED_MS / 1000;
             final int silenceTrimFrames = SAMPLE_RATE * SILENCE_TRIM_MS / 1000;
-            // Game mode: allow the startup prebuffer (~60 ms) plus jitter headroom, then cap the
-            // app-side queue at 80 ms so TV audio stays in step with the low-latency video.
-            // Movie mode keeps the larger queue for jitter absorption.
+            // Game mode: cap the app-side queue at 80 ms so TV audio stays in step with the
+            // low-latency video. Movie mode keeps the larger queue for jitter absorption.
             final int gameMaxQueueFrames = SAMPLE_RATE * 80 / 1000;
             final int drainHighFrames = SAMPLE_RATE * DRAIN_HIGH_MS / 1000;
             final int drainLowFrames = SAMPLE_RATE * DRAIN_LOW_MS / 1000;
@@ -390,6 +407,7 @@ public final class MirrorAudioPlayer {
         long writtenFrames = 0;
         boolean started = false;
         final int prebufferFrames = prebufferFramesCurrent;
+        final int prebufferWaitMs = desiredPrebufferMs + PREBUFFER_WAIT_GRACE_MS;
         int bytesFrames = 0;
 
         try {
@@ -404,7 +422,7 @@ public final class MirrorAudioPlayer {
                     if (!running) break;
                     if (!started && !queue.isEmpty()) {
                         long waitedMs = (System.nanoTime() - firstChunkQueuedAtNs) / 1_000_000L;
-                        if (queuedFrames >= prebufferFrames || waitedMs >= DESIRED_PREBUFFER_MS + 30) {
+                        if (queuedFrames >= prebufferFrames || waitedMs >= prebufferWaitMs) {
                             shouldStart = true;
                         } else {
                             queueLock.wait(10);
@@ -413,8 +431,8 @@ public final class MirrorAudioPlayer {
                     }
                 }
                 if (!started && shouldStart) {
-                    // Trim stale pre-roll (the phone helper's loopback capture delivers ~80 ms of
-                    // already-captured audio in the first burst): start from the freshest chunks.
+                    // Trim stale pre-roll (a sender burst can deliver already-captured audio):
+                    // keep the freshest prebufferFrames for the initial AudioTrack prefill.
                     synchronized (queueLock) {
                         while (queuedFrames > prebufferFrames && queue.size() > 1) {
                             Chunk old = queue.pollFirst();
@@ -423,15 +441,39 @@ public final class MirrorAudioPlayer {
                             recycleChunkLocked(old);
                         }
                     }
-                    // Prefill the AudioTrack (up to its capacity, at most the prebuffer) before play().
+                    // Prefill the AudioTrack BEFORE play() so the track never starts dry and no
+                    // startup underrun is counted. Leave ~10 ms of track capacity as headroom.
+                    int prefillCap = audioBufFrames > 0
+                            ? Math.max(0, audioBufFrames - SAMPLE_RATE * 10 / 1000)
+                            : prebufferFrames;
+                    int prefillTarget = Math.min(prebufferFrames, prefillCap);
                     int prefill = 0;
-                    while (running && prefill < prebufferFrames) {
-                        Chunk c2;
+                    long prefillDeadlineNs = System.nanoTime()
+                            + (prebufferWaitMs + desiredPrebufferMs + 300L) * 1_000_000L;
+                    while (running && prefill < prefillTarget) {
+                        Chunk c2 = null;
                         synchronized (queueLock) {
-                            c2 = queue.pollFirst();
-                            if (c2 != null) queuedFrames -= c2.frames;
+                            if (!queue.isEmpty()) {
+                                c2 = queue.pollFirst();
+                                if (c2 != null) queuedFrames -= c2.frames;
+                            }
                         }
-                        if (c2 == null) break;
+                        if (c2 == null) {
+                            // Wait briefly for the next chunk so the prefill reaches its target.
+                            if (System.nanoTime() >= prefillDeadlineNs) break;
+                            synchronized (queueLock) {
+                                if (queue.isEmpty() && running) queueLock.wait(15);
+                                if (!queue.isEmpty()) {
+                                    c2 = queue.pollFirst();
+                                    if (c2 != null) queuedFrames -= c2.frames;
+                                }
+                            }
+                            if (c2 == null) {
+                                // Stream paused before the prefill target; start with what we have
+                                // once the grace deadline expires.
+                                continue;
+                            }
+                        }
                         int n = writeFully(t, c2.data, 0, c2.frames * FRAME_BYTES);
                         if (n > 0) {
                             addMapping(writtenFrames, c2.ptsUs, c2.frames);
@@ -441,6 +483,7 @@ public final class MirrorAudioPlayer {
                         synchronized (queueLock) {
                             recycleChunkLocked(c2);
                         }
+                        if (t.getState() == AudioTrack.STATE_UNINITIALIZED) break;
                     }
                     t.play();
                     started = true;
