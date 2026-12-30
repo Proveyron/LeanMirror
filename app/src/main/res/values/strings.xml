@@ -24,7 +24,7 @@
     <string name="status_screen_capture_stopped">Screen capture stopped</string>
 
     <!-- Errors -->
-    <string name="err_connect">Could not connect to TV %1$s: %2$s</string>
+    <string name="err_connect">Could not connect to %1$s: %2$s</string>
     <string name="err_video_stopped">Video stopped: %1$s</string>
     <string name="err_audio_stopped">Audio stopped: %1$s</string>
     <string name="err_start_failed">Start failed: %1$s</string>
@@ -41,7 +41,7 @@
     <string name="discovery_searching">Searching for TVs\u2026</string>
     <string name="discovery_searching_hint">No TV found \u2014 type the IP shown on the TV</string>
     <string name="discovery_found">Found: %1$d</string>
-    <string name="ip_hint">TV IP (e.g. 192.168.0.80)</string>
+    <string name="ip_hint">Device IP (e.g. 192.168.0.80)</string>
     <string name="bitrate_label_short">Bitrate</string>
     <string name="bitrate_value_format">%1$d Mbps</string>
     <string name="bitrate_range_min">%1$d Mbps</string>
@@ -62,11 +62,11 @@
     <string name="scale_fill">Fill</string>
     <string name="scale_fit">Fit</string>
     <string name="scale_stretch">Stretch</string>
-    <string name="scale_hint">Landscape video: Fill crops the side bars for 16:9, Fit shows everything, Stretch fills the screen. Portrait video is always shown whole. Changes apply live, even while casting (on the TV remote, press MENU to cycle).</string>
+    <string name="scale_hint">Landscape video: Fill crops the side bars for 16:9, Fit shows everything, Stretch fills the screen. Portrait video is always shown whole. Changes apply live, even while casting (on the receiving device remote, press MENU to cycle).</string>
     <string name="scale_toast_format">Scaling: %1$s</string>
     <string name="start_button">Start mirroring</string>
     <string name="stop_button">Stop mirroring</string>
-    <string name="toast_pick_tv">Pick a TV or type its IP</string>
+    <string name="toast_pick_tv">Pick a device or type its IP</string>
     <string name="toast_pick_app">Pick an app first</string>
     <string name="toast_audio_denied">Audio permission denied \u2014 video only</string>
     <string name="toast_mirroring_started">Mirroring started</string>
@@ -99,7 +99,7 @@
     <string name="notif_receiver_ready">Ready to receive</string>
     <string name="notif_receiver_streaming">Receiving a mirror session</string>
     <string name="control_service_label">LeanMirror remote control</string>
-    <string name="control_service_description">Lets the TV remote move the cursor, tap, drag and send Back/Home/text while casting.</string>
+    <string name="control_service_description">Lets the remote control of the receiving device move the cursor, tap, drag and send Back/Home/text while casting.</string>
 
     <!-- TV waiting overlay (minimal) -->
     <string name="mirror_topbar_sub">LEANMIRROR TV  \u2022  1080P60</string>
@@ -111,7 +111,7 @@
     <string name="mirror_footer_right">1080p60  \u2022  PCM</string>
     <string name="mirror_connected_hint">Connected \u2022 %1$s\nClick/OK: tap \u2022 hold click/OK + move: drag \u2022 QWERTY types \u2022 BACK: phone back</string>
     <string name="mirror_rotate_hint">Rotate the phone to landscape for fullscreen</string>
-    <string name="tv_volume_toast">TV volume: %1$d%%</string>
+    <string name="tv_volume_toast">Volume: %1$d%%</string>
 
     <string name="update_title">Update available</string>
     <string name="update_version">Version %1$s</string>
@@ -131,9 +131,33 @@
     <string name="update_check_failed">Could not check for updates: %1$s</string>
     <string name="update_check">Check for updates</string>
 
-    <string name="a11y_section">TV remote control (optional)</string>
-    <string name="a11y_desc">To use the TV remote, air mouse or keyboard on the phone, enable LeanMirror in Android Settings &gt; Accessibility. Mirroring works without it.</string>
-    <string name="a11y_status_on">Enabled \u2014 the TV remote can control the phone.</string>
+    <string name="a11y_section">Remote control (optional)</string>
+    <string name="a11y_desc">To use a remote control, air mouse or keyboard from the receiving device, enable LeanMirror in Android Settings > Accessibility. Mirroring works without it.</string>
+    <string name="a11y_status_on">Enabled \u2014 the receiving device can control this one.</string>
     <string name="a11y_status_off">Disabled \u2014 enable LeanMirror accessibility in Settings.</string>
     <string name="a11y_open_settings">Open Accessibility</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_cd">Open settings</string>
+    <string name="close_cd">Close</string>
+    <string name="devices_online_title">Online devices</string>
+    <string name="devices_refresh">Refresh</string>
+    <string name="devices_empty_title">No devices found yet</string>
+    <string name="devices_empty_body">Open LeanMirror on another device on the same Wi-Fi. You can also connect by IP in Settings.</string>
+    <string name="devices_searching_note">Looking for devices on the local network\u2026</string>
+    <string name="devices_found_note">Tap a device to start casting</string>
+    <string name="device_model_unknown">Unknown model</string>
+    <string name="this_device_section">This device</string>
+    <string name="this_device_name_hint">Device name</string>
+    <string name="save_name_button">Save name</string>
+    <string name="name_saved_toast">Device name updated</string>
+    <string name="toast_name_empty">Type a device name first</string>
+    <string name="manual_connection_section">Manual connection</string>
+    <string name="manual_connection_desc">Use the IP of the other device if it does not show up automatically.</string>
+    <string name="manual_connect_button">Cast to this IP</string>
+    <string name="toast_stop_first">Stop the current cast first</string>
+    <string name="no_network">no network</string>
+    <string name="device_subtitle_format">%1$s  \u2022  %2$s</string>
+    <string name="local_ip_format">IP: %1$s</string>
+    <string name="local_model_format">Model: %1$s</string>
+    <string name="update_section">Updates</string>
 </resources>

@@ -34,7 +34,7 @@ public class QuickCastActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) return; // recreated (should not happen: configChanges handled)
         prefs = getSharedPreferences("leanmirror", MODE_PRIVATE);
-        if (ReceiverService.isTvDevice(this) || MirrorService.running) {
+        if (MirrorService.running) {
             finishQuietly();
             return;
         }

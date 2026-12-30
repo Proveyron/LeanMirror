@@ -34,7 +34,6 @@ public class CastTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        if (ReceiverService.isTvDevice(this)) return; // phone-only feature
         if (MirrorService.running) {
             stopCasting();
             return;

@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** Starts the always-on TV receiver after boot (TV devices only; no-op on phones). */
+/** Starts the always-on receiver after boot on every device. */
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -14,9 +14,7 @@ public class BootReceiver extends BroadcastReceiver {
                 || "android.intent.action.QUICKBOOT_POWERON".equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             ReceiverService.ensureStarted(context);
-            if (!ReceiverService.isTvDevice(context)) {
-                AudioCapture.restoreStaleMute(context);
-            }
+            AudioCapture.restoreStaleMute(context);
         }
     }
 }

@@ -17,6 +17,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.AudioManager;
 import android.media.projection.MediaProjectionManager;
 import android.net.wifi.WifiManager;
@@ -26,6 +27,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -37,15 +39,15 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -55,7 +57,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.leanhome.mirror.tv.MirrorOverlayView;
 import com.leanhome.mirror.tv.MirrorServer;
 
 import java.io.File;
@@ -72,18 +73,19 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * LeanMirror — one universal APK for TV and phone.
+ * LeanMirror - one universal host UI for every device.
  *
- * Two tabs share the same binary: the TV tab runs the receiver (GL video, audio, remote control
- * forwarding) and the phone tab runs the sender controls. The tab matching the device this app is
- * running on is active by default (TV box -> TV tab, phone -> Celular tab); the other tab explains
- * how to use the same app on the other device.
+ * Every device runs the always-on receiver (discoverable and able to receive), discovers the
+ * other online hosts and can cast to any of them. There are no tabs and no TV/phone layouts:
+ * the main page is the same device grid everywhere, the fixed gear opens all settings, and a
+ * fullscreen surface is shown only while this device is receiving a cast.
  */
 public class MainActivity extends Activity {
     private static final int REQ_PROJECTION = 1001;
@@ -91,92 +93,125 @@ public class MainActivity extends Activity {
     /** Intent extra used by ReceiverService to bring the receiving view to the front. */
     public static final String EXTRA_SHOW_RECEIVER = "show_receiver";
 
-    private static final int TAB_TV = 0;
-    private static final int TAB_PHONE = 1;
-
     /** Fixed, meaningful bitrate steps for the slider (Mbps). */
     private static final int[] BITRATE_MBPS = {8, 12, 16, 20, 24, 30, 40, 50};
     private static final int DEFAULT_BITRATE_INDEX = 4; // 24 Mbps
 
     private static final int SCALE_FILL = 0;    // Fill 16:9, crop side bars of landscape sources
-    private static final int SCALE_FIT = 1;     // Whole phone visible with bars
+    private static final int SCALE_FIT = 1;     // Whole screen visible with bars
     private static final int SCALE_STRETCH = 2; // Full width + full height (stretch)
+
+    private static final int COL_BG = 0xFF061222;
+    private static final int COL_CARD = 0xFF0D1B2E;
+    private static final int COL_CARD_PRESSED = 0xFF142B4A;
+    private static final int COL_TEXT = 0xFFEAF1FA;
+    private static final int COL_MUTED = 0xFF8FA6C2;
+    private static final int COL_DIM = 0xFF6F86A4;
+    private static final int COL_ACCENT = 0xFF6FA8FF;
+    private static final int COL_STROKE = 0x22FFFFFF;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
+    private Typeface tfRegular, tfBold;
 
-    // ---- shared / tabs ----
+    /** Hardware form factor only: fullscreen/immersive + remote-key forwarding. Never used by layout. */
     private boolean isTv = false;
     private boolean started = false;
     private boolean resumed = false;
-    private int currentTab = TAB_PHONE;
-    private FrameLayout rootFrame;
-    private LinearLayout tabsRow;
-    private TextView tabTv, tabPhone;
 
-    // ---- phone (sender) side ----
-    private HandlerThread discoveryThread;
-    private Handler discoveryHandler;
-    private ScrollView phoneScroll;
-    private View tvInfoPhonePane;
+    // ---- root / panes ----
+    private FrameLayout rootFrame;
+    private LinearLayout homePane;
+    private FrameLayout settingsPane;
+    private ScrollView settingsScroll;
+    private LinearLayout settingsBody;
+    private ImageView gearButton;
+    private ImageView closeSettingsButton;
+    private boolean settingsOpen = false;
+
+    // ---- home ----
+    private TextView localDeviceView;
+    private LinearLayout statusCard;
     private TextView statusView;
     private View statusDot;
-    private Spinner deviceSpinner;
+    private TextView stopButton;
+    private LinearLayout deviceRows;
+    private LinearLayout emptyState;
+    private TextView deviceCountBadge;
+    private TextView discoveryNote;
+
+    // ---- settings ----
+    private EditText nameEdit;
     private EditText ipEdit;
+    private TextView localIpValue;
+    private TextView localModelValue;
     private SeekBar bitrateSeek;
     private TextView bitrateValue;
     private TextView bitrateHint;
     private Switch gameModeSwitch;
-    private Button startButton;
-    private TextView discoveryNote;
     private Switch appModeSwitch;
     private Spinner appSpinner;
-    private TextView appPickerLabel;
+    private TextView[] scaleChips;
+    private TextView a11yStatusView;
+
+    // ---- discovered hosts ----
+    private static final class Device {
+        String name;
+        String host;
+        String model;
+        String type;
+        long lastSeen;
+    }
+
+    private final Map<String, Device> devices = new LinkedHashMap<>();
+    private HandlerThread discoveryThread;
+    private Handler discoveryHandler;
+    private volatile boolean discovering = false;
+
+    // ---- sender / preferences ----
     private final List<String> appLabels = new ArrayList<>();
     private final List<String> appPackages = new ArrayList<>();
     private ArrayAdapter<String> appAdapter;
-    private String pendingAppPackage = null;
-
-    private final List<String> deviceLabels = new ArrayList<>();
-    private final Map<String, String> deviceHosts = new LinkedHashMap<>(); // label -> host
-    private final Map<String, Long> deviceLastSeen = new HashMap<>();
-    private ArrayAdapter<String> deviceAdapter;
-    private String selectedHost = null;
-    private TextView a11yStatusView;
-
     private int bitrateIdx = DEFAULT_BITRATE_INDEX;
     private boolean pendingStart = false;
     private String pendingHost = null;
+    private String pendingHostName = null;
+    private String pendingAppPackage = null;
     private int pendingBitrateMbps = 24;
     private boolean pendingHighLatency = false;
     private boolean pendingAudio = true;
-    private boolean discovering = false;
     private String localStatus = "";
     private boolean wasRunning = false;
 
-    // ---- TV (receiver) side: the engine lives in ReceiverService; the Activity only shows it ----
+    // ---- receiver / session ----
     private FrameLayout tvPane;
-    private View tvCastPane;
     private SurfaceView surfaceView;
-    private MirrorOverlayView overlay;
     private TextView toastView;
     private Surface outputSurface;
     private int outputW = 0, outputH = 0;
-    private TextView[] tvScaleChips;
-    private TextView[] phoneScaleChips;
     private ReceiverService boundReceiver;
-    // Remote cursor in normalized phone-screen coordinates (0..1). Nothing is drawn by the app:
-    // the TV box's own mouse pointer shows the air-mouse position, and the phone has no overlay.
+    private MirrorServer server;
+    private WifiManager wifiManager;
+    private AudioManager audioManager;
+    private String receiverName = "LeanMirror";
+    private String localIp = null;
+    private int scaleMode = SCALE_FILL;
+    private int videoW = 0, videoH = 0;
+    private int viewW = 0, viewH = 0;
+    private boolean streaming = false;
+    private boolean rotateHintShown = false;
+    private boolean updateChecking = false;
+    private boolean autoUpdateChecked = false;
+    private AlertDialog updateDialog;
+
+    // Remote cursor in normalized source-screen coordinates (0..1).
     private float cursorU = 0.5f, cursorV = 0.5f;
     private float curScaleX = 1f, curScaleY = 1f;
     private long lastHoverHandledTime = -1L, lastClickHandledTime = -1L;
-    // Click-and-drag state for the air mouse (left button held while moving).
     private boolean mouseButtonDown = false, mouseDragging = false, mouseDownInVideo = false;
     private float mouseDownX, mouseDownY, mouseDownU = 0.5f, mouseDownV = 0.5f;
-    // OK button held: press + move also drags (this remote's OK/Enter is a key, not a mouse button).
     private boolean okHeld = false, okDragging = false;
     private float okDownX, okDownY, okDownU = 0.5f, okDownV = 0.5f;
-    // Remote Volume Up/Down held: after a short initial delay the adjustment repeats until release.
     private static final long VOLUME_HOLD_DELAY_MS = 350L;
     private static final long VOLUME_HOLD_REPEAT_MS = 110L;
     private int volumeHoldKey = 0;
@@ -194,20 +229,6 @@ public class MainActivity extends Activity {
         }
     };
 
-    private MirrorServer server;
-    private WifiManager wifiManager;
-    private AudioManager audioManager;
-    private String receiverName = "H96 Max TV";
-    private String localIp = null;
-    private int scaleMode = SCALE_FILL;
-    private int videoW = 0, videoH = 0;
-    private int viewW = 0, viewH = 0;
-    private boolean streaming = false;
-    private boolean rotateHintShown = false;
-    private boolean updateChecking = false;
-    private boolean autoUpdateChecked = false;
-    private AlertDialog updateDialog;
-
     // ---------------------------------------------------------------------------------------------
     // Lifecycle
     // ---------------------------------------------------------------------------------------------
@@ -216,14 +237,21 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("leanmirror", MODE_PRIVATE);
         isTv = detectTvDevice();
-        if (!isTv && !MirrorService.running) {
+        if (!MirrorService.running) {
             // Clear a media mute marked by a previous cast that was killed mid-session.
             AudioCapture.restoreStaleMute(getApplicationContext());
+        }
+        try {
+            Typeface base = Typeface.createFromAsset(getAssets(), "fonts/Figtree.ttf");
+            tfRegular = Typeface.create(base, Typeface.NORMAL);
+            tfBold = Typeface.create(base, Typeface.BOLD);
+        } catch (Throwable t) {
+            tfRegular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
+            tfBold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         localStatus = getString(R.string.status_not_mirroring);
         if (isTv) {
-            requestWindowFeature(Window.FEATURE_NO_TITLE);
             getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
                     | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
@@ -232,12 +260,13 @@ public class MainActivity extends Activity {
                 lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                 getWindow().setAttributes(lp);
             }
-            ReceiverService.ensureStarted(this);
         }
-        buildTabs();
-        if (isTv) buildTvLayout();
-        else buildPhoneLayout();
-        selectTab(isTv ? TAB_TV : TAB_PHONE, false);
+        scaleMode = prefs.getInt("mirror_scale_v3", SCALE_FILL);
+        if (scaleMode < 0 || scaleMode > 2) scaleMode = SCALE_FILL;
+        receiverName = loadLocalDeviceName();
+        localIp = findLocalIp();
+        ReceiverService.ensureStarted(this);
+        buildUi();
         if (isTv) applyImmersive();
     }
 
@@ -245,9 +274,8 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent != null) setIntent(intent);
-        if (isTv && intent != null && intent.getBooleanExtra(EXTRA_SHOW_RECEIVER, false)
-                && currentTab != TAB_TV) {
-            selectTab(TAB_TV, false);
+        if (intent != null && intent.getBooleanExtra(EXTRA_SHOW_RECEIVER, false)) {
+            syncReceiverState();
         }
     }
 
@@ -290,47 +318,49 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
-        if (isTv) {
-            IntentFilter f = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
-            f.addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION);
-            try {
-                registerReceiver(wifiReceiver, f);
-            } catch (Throwable ignored) {
-            }
-            suppressBackgroundHogs();
-            ReceiverService.ensureStarted(this);
-            ReceiverService.setUiListener(tvUiListener);
-            syncReceiverState();
+        IntentFilter f = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
+        f.addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION);
+        try {
+            registerReceiver(wifiReceiver, f);
+        } catch (Throwable ignored) {
         }
+        if (isTv) suppressBackgroundHogs();
+        ReceiverService.ensureStarted(this);
+        ReceiverService.setUiListener(receiverUiListener);
+        syncReceiverState();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if (isTv) {
-            mainHandler.removeCallbacks(ticker);
-            mainHandler.post(ticker);
-            if (rootFrame != null) {
-                rootFrame.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        refreshOverlay();
-                        updateScaleChipStyles();
-                        attachOutputSurface();
-                    }
-                });
-            }
-            applyImmersive();
-            focusActiveContent();
-        } else {
-            mainHandler.removeCallbacks(statusPoller);
-            mainHandler.post(statusPoller);
-            triggerDiscoveryNow();
-            updateRunningUi();
-            refreshAccessibilityUi();
+        startDiscovery();
+        triggerDiscoveryNow();
+        mainHandler.removeCallbacks(ticker);
+        mainHandler.post(ticker);
+        mainHandler.removeCallbacks(statusPoller);
+        mainHandler.post(statusPoller);
+        if (rootFrame != null) {
+            rootFrame.post(new Runnable() {
+                @Override
+                public void run() {
+                    localIp = findLocalIp();
+                    updateLocalDeviceLabels();
+                    updateRunningUi();
+                    refreshAccessibilityUi();
+                    updateScaleChipStyles();
+                    attachOutputSurface();
+                }
+            });
         }
+        applyImmersive();
         maybeAutoCheckUpdates();
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                focusDefault();
+            }
+        }, 180L);
     }
 
     @Override
@@ -346,23 +376,20 @@ public class MainActivity extends Activity {
     protected void onStop() {
         started = false;
         stopVolumeHold();
-        if (isTv) {
-            try {
-                unregisterReceiver(wifiReceiver);
-            } catch (Throwable ignored) {
-            }
-            ReceiverService.setUiListener(null);
-            ReceiverService rs = ReceiverService.getInstance();
-            if (rs != null) {
-                rs.setOutputSurface(null, 0, 0);
-                // Going HOME/background while casting ends the phone session; the service keeps
-                // listening for the next connection and brings the receiver back automatically.
-                rs.disconnectClient();
-            }
-            outputSurface = null;
-            server = null;
-            boundReceiver = null;
+        try {
+            unregisterReceiver(wifiReceiver);
+        } catch (Throwable ignored) {
         }
+        ReceiverService.setUiListener(null);
+        ReceiverService rs = ReceiverService.getInstance();
+        if (rs != null) {
+            rs.setOutputSurface(null, 0, 0);
+            // Leaving the app while receiving ends the session; the service keeps listening.
+            if (rs.isStreaming()) rs.disconnectClient();
+        }
+        outputSurface = null;
+        server = null;
+        boundReceiver = null;
         super.onStop();
     }
 
@@ -384,165 +411,28 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateSettingsBodyPadding();
+        if (!streaming) rebuildDeviceGrid();
+        updateLocalDeviceLabels();
+    }
+
     // ---------------------------------------------------------------------------------------------
-    // Tabs
+    // Small view/theme helpers
     // ---------------------------------------------------------------------------------------------
-    private void buildTabs() {
-        tabsRow = new LinearLayout(this);
-        tabsRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabsRow.setGravity(Gravity.CENTER);
-        tabTv = makeTab(getString(R.string.tab_tv), TAB_TV);
-        tabPhone = makeTab(getString(R.string.tab_phone), TAB_PHONE);
-        tabsRow.addView(tabTv);
-        tabsRow.addView(tabPhone);
+    private int dp(float v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
-    private TextView makeTab(String label, final int tab) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setGravity(Gravity.CENTER);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setFocusable(true);
-        tv.setClickable(true);
-        tv.setFocusableInTouchMode(false);
-        tv.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                selectTab(tab, true);
-            }
-        });
-        tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                updateTabStyles();
-            }
-        });
-        tv.setOnKeyListener(new View.OnKeyListener() {
-            @Override
-            public boolean onKey(View v, int keyCode, KeyEvent event) {
-                int action = event.getAction();
-                if (action == KeyEvent.ACTION_DOWN) {
-                    switch (keyCode) {
-                        case KeyEvent.KEYCODE_DPAD_LEFT:
-                        case KeyEvent.KEYCODE_DPAD_RIGHT:
-                            (tab == TAB_TV ? tabPhone : tabTv).requestFocus();
-                            return true;
-                        case KeyEvent.KEYCODE_DPAD_DOWN:
-                            focusActiveContent();
-                            return true;
-                        case KeyEvent.KEYCODE_DPAD_UP:
-                            return true;
-                        case KeyEvent.KEYCODE_DPAD_CENTER:
-                        case KeyEvent.KEYCODE_ENTER:
-                        case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                        case KeyEvent.KEYCODE_BUTTON_A:
-                            if (event.getRepeatCount() == 0) v.performClick();
-                            return true;
-                        default:
-                            break;
-                    }
-                } else if (action == KeyEvent.ACTION_UP && isOkKey(keyCode)) {
-                    return true;
-                }
-                return false;
-            }
-        });
-        return tv;
-    }
-
-    private void updateTabStyles() {
-        if (tabTv == null || tabPhone == null) return;
-        styleTab(tabTv, currentTab == TAB_TV);
-        styleTab(tabPhone, currentTab == TAB_PHONE);
-        if (tabsRow != null) tabsRow.invalidate();
-    }
-
-    private void styleTab(TextView tv, boolean selected) {
-        tv.setTextColor(selected ? 0xFFFFFFFF : 0xFF93A9C6);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 12 : 15);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(isTv ? 19 : 10));
-        if (selected) bg.setColor(isTv ? 0xE61D3A63 : 0xFF1C3B68);
-        else bg.setColor(isTv ? 0x99061222 : 0x00000000);
-        if (tv.hasFocus()) bg.setStroke(Math.max(2, dp(1)), 0xFF6FA8FF);
-        tv.setBackground(bg);
-    }
-
-    private void selectTab(int tab, boolean fromUser) {
-        if (isTv && streaming && tab != TAB_TV) return;
-        currentTab = tab;
-        if (isTv) {
-            boolean recv = tab == TAB_TV;
-            if (tvPane != null) tvPane.setVisibility(recv ? View.VISIBLE : View.GONE);
-            if (tvCastPane != null) tvCastPane.setVisibility(recv ? View.GONE : View.VISIBLE);
-            if (recv) refreshOverlay();
-            else updateScaleChipStyles();
-            focusActiveContent();
-        } else {
-            boolean phone = tab == TAB_PHONE;
-            if (phoneScroll != null) phoneScroll.setVisibility(phone ? View.VISIBLE : View.GONE);
-            if (tvInfoPhonePane != null) tvInfoPhonePane.setVisibility(phone ? View.GONE : View.VISIBLE);
-            if (phone) {
-                triggerDiscoveryNow();
-            }
-        }
-        updateTabStyles();
-    }
-
-    private void focusActiveContent() {
-        if (isTv) {
-            if (currentTab == TAB_TV) {
-                if (tvPane != null) tvPane.requestFocus();
-            } else if (tvScaleChips != null) {
-                int i = Math.max(0, Math.min(2, scaleMode));
-                if (tvScaleChips[i] != null) tvScaleChips[i].requestFocus();
-            }
-        } else if (phoneScroll != null && currentTab == TAB_PHONE) {
-            phoneScroll.requestFocus();
-        }
-    }
-
-    /** Full-screen informational pane shown in the tab that belongs to the other device. */
-    /** Centered card with a short explanation, shown in the tab that belongs to the other device. */
-    private View buildInfoPane(String title, String body) {
-        ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(0xFF061222);
-        sv.setFocusable(true);
-        sv.setFillViewport(true);
-        LinearLayout center = new LinearLayout(this);
-        center.setOrientation(LinearLayout.VERTICAL);
-        center.setGravity(Gravity.CENTER);
-        int padH = isTv ? dp(160) : dp(20);
-        int padV = isTv ? dp(40) : dp(20);
-        center.setPadding(padH, padV, padH, padV);
-        sv.addView(center, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(20), dp(22), dp(20));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF0D1B2E);
-        bg.setCornerRadius(dp(18));
-        bg.setStroke(Math.max(1, dp(1)), 0x22FFFFFF);
-        box.setBackground(bg);
-        center.addView(box, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView tv = new TextView(this);
-        tv.setText(title);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 24 : 19);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        box.addView(tv);
-
-        TextView bd = new TextView(this);
-        bd.setTag("body");
-        bd.setText(body);
-        bd.setTextColor(0xFFA9B8CC);
-        bd.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 15 : 14);
-        bd.setLineSpacing(0, 1.25f);
-        bd.setPadding(0, dp(8), 0, 0);
-        box.addView(bd);
-        return sv;
+    private TextView tv(String text, float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setTypeface(bold ? tfBold : tfRegular);
+        return t;
     }
 
     private GradientDrawable rounded(int color, float radiusDp, int strokeColor) {
@@ -553,15 +443,90 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    private StateListDrawable focusableBg(int normal, int pressed, int focused,
+                                          float radiusDp, int normalStroke, int focusStroke) {
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_focused}, rounded(focused, radiusDp, focusStroke));
+        s.addState(new int[]{android.R.attr.state_pressed}, rounded(pressed, radiusDp, focusStroke));
+        s.addState(new int[]{}, rounded(normal, radiusDp, normalStroke));
+        return s;
+    }
+
     private View divider() {
         View v = new View(this);
-        v.setBackgroundColor(0xFF1E3554);
+        v.setBackgroundColor(0x1EFFFFFF);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
-        lp.topMargin = dp(10);
-        lp.bottomMargin = dp(10);
+        lp.topMargin = dp(12);
+        lp.bottomMargin = dp(12);
         v.setLayoutParams(lp);
         return v;
+    }
+
+    private TextView microLabel(int resId) {
+        TextView t = tv(getString(resId).toUpperCase(), 11, COL_ACCENT, true);
+        t.setLetterSpacing(0.1f);
+        t.setPadding(dp(2), dp(14), 0, dp(8));
+        return t;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.setBackground(rounded(COL_CARD, 18, COL_STROKE));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(6);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    private TextView bodyText(String text) {
+        TextView t = tv(text, 12.5f, COL_MUTED, false);
+        t.setLineSpacing(0, 1.15f);
+        return t;
+    }
+
+    private TextView textButton(String label, View.OnClickListener click) {
+        TextView b = tv(label, 13, COL_TEXT, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(14), dp(11), dp(14), dp(11));
+        b.setBackground(focusableBg(0xFF18324F, 0xFF214674, 0xFF214674, 12, 0x22FFFFFF, COL_ACCENT));
+        b.setClickable(true);
+        b.setFocusable(true);
+        attachOkKey(b);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private ImageView makeIconButton(int resId, String contentDesc) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(resId);
+        iv.setColorFilter(COL_TEXT);
+        iv.setScaleType(ImageView.ScaleType.CENTER);
+        iv.setPadding(dp(11), dp(11), dp(11), dp(11));
+        iv.setBackground(focusableBg(0xFF0E1D33, 0xFF16325A, 0xFF16325A, 16, 0x2AFFFFFF, COL_ACCENT));
+        iv.setContentDescription(contentDesc);
+        iv.setFocusable(true);
+        iv.setClickable(true);
+        attachOkKey(iv);
+        return iv;
+    }
+
+    private void attachOkKey(final View v) {
+        v.setOnKeyListener(new View.OnKeyListener() {
+            @Override
+            public boolean onKey(View view, int keyCode, KeyEvent event) {
+                if (isOkKey(keyCode)) {
+                    if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                        view.performClick();
+                    }
+                    return true;
+                }
+                return false;
+            }
+        });
     }
 
     private Switch styledSwitch(Switch sw) {
@@ -570,130 +535,887 @@ public class MainActivity extends Activity {
                 new int[]{}
         };
         sw.setThumbTintList(new android.content.res.ColorStateList(states,
-                new int[]{0xFF6FA8FF, 0xFF7F96B3}));
+                new int[]{COL_ACCENT, 0xFF7F96B3}));
         sw.setTrackTintList(new android.content.res.ColorStateList(states,
                 new int[]{0x664F9DFF, 0xFF1E3554}));
         return sw;
     }
 
-    private TextView microLabel(int resId) {
-        TextView tv = new TextView(this);
-        tv.setText(getString(resId).toUpperCase());
-        tv.setTextColor(0xFF6FA8FF);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setLetterSpacing(0.1f);
-        tv.setPadding(dp(2), dp(10), 0, dp(6));
-        return tv;
+    private EditText makeInput(String hint, int inputType) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(COL_DIM);
+        e.setTextColor(Color.WHITE);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        e.setTypeface(tfRegular);
+        e.setSingleLine(true);
+        e.setInputType(inputType);
+        e.setPadding(dp(12), dp(11), dp(12), dp(11));
+        e.setBackground(rounded(0xFF0A1627, 12, 0x22FFFFFF));
+        return e;
     }
 
-    // ---- screen scaling selector (used in the Transmitir tab on both TV and phone) ----
+    private String loadLocalDeviceName() {
+        String saved = prefs.getString("receiver_name", "");
+        if (saved != null && !saved.trim().isEmpty()) return saved.trim();
+        String model = Build.MODEL == null ? "" : Build.MODEL.trim();
+        return model.isEmpty() ? "LeanMirror" : model;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // UI construction
+    // ---------------------------------------------------------------------------------------------
+    private void buildUi() {
+        if (isTv) rootFrame = new TvRootLayout(this);
+        else rootFrame = new FrameLayout(this);
+        rootFrame.setBackgroundColor(COL_BG);
+        rootFrame.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int top = 0, bottom = 0, left = 0, right = 0;
+                if (!isTv) {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        android.graphics.Insets bars = insets.getInsets(
+                                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                                        | WindowInsets.Type.ime());
+                        top = bars.top;
+                        bottom = bars.bottom;
+                        left = bars.left;
+                        right = bars.right;
+                    } else {
+                        top = insets.getSystemWindowInsetTop();
+                        bottom = insets.getSystemWindowInsetBottom();
+                        left = insets.getSystemWindowInsetLeft();
+                        right = insets.getSystemWindowInsetRight();
+                        if (Build.VERSION.SDK_INT >= 28) {
+                            android.view.DisplayCutout dc = insets.getDisplayCutout();
+                            if (dc != null) {
+                                top = Math.max(top, dc.getSafeInsetTop());
+                                bottom = Math.max(bottom, dc.getSafeInsetBottom());
+                                left = Math.max(left, dc.getSafeInsetLeft());
+                                right = Math.max(right, dc.getSafeInsetRight());
+                            }
+                        }
+                    }
+                }
+                if (v.getPaddingLeft() != left || v.getPaddingTop() != top
+                        || v.getPaddingRight() != right || v.getPaddingBottom() != bottom) {
+                    v.setPadding(left, top, right, bottom);
+                }
+                return insets;
+            }
+        });
+
+        homePane = buildHomePane();
+        rootFrame.addView(homePane, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        settingsPane = buildSettingsPane();
+        settingsPane.setVisibility(View.GONE);
+        rootFrame.addView(settingsPane, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        tvPane = buildReceiverPane();
+        tvPane.setVisibility(View.GONE);
+        rootFrame.addView(tvPane, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(rootFrame);
+        rootFrame.requestApplyInsets();
+
+        // Restore preferences.
+        int savedMbps = prefs.getInt("pref_bitrate_mbps", BITRATE_MBPS[DEFAULT_BITRATE_INDEX]);
+        bitrateIdx = DEFAULT_BITRATE_INDEX;
+        for (int i = 0; i < BITRATE_MBPS.length; i++) {
+            if (BITRATE_MBPS[i] == savedMbps) bitrateIdx = i;
+        }
+        if (bitrateSeek != null) bitrateSeek.setProgress(bitrateIdx);
+        if (gameModeSwitch != null) gameModeSwitch.setChecked(prefs.getBoolean("pref_game_mode", false));
+        updateBitrateUi();
+        updateScaleChipStyles();
+        loadInstalledApps();
+        updateAppPickerVisibility();
+        updateSettingsBodyPadding();
+        updateLocalDeviceLabels();
+        updateDeviceListUi();
+        updateRunningUi();
+    }
+
+    private LinearLayout buildHomePane() {
+        LinearLayout pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        pane.setBackgroundColor(COL_BG);
+
+        // Fixed header: wordmark + local device + gear (top right, never scrolls away).
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(14), dp(12), dp(10));
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setMinimumWidth(0);
+        TextView brand = tv("LeanMirror", 24, Color.WHITE, true);
+        brand.setLetterSpacing(0.01f);
+        brand.setSingleLine(true);
+        brand.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(brand);
+        localDeviceView = tv("", 12, COL_MUTED, false);
+        localDeviceView.setSingleLine(true);
+        localDeviceView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        localDeviceView.setPadding(0, dp(3), 0, 0);
+        titles.addView(localDeviceView);
+        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        gearButton = makeIconButton(R.drawable.ic_settings, getString(R.string.settings_cd));
+        gearButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openSettings();
+            }
+        });
+        LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+        gearLp.leftMargin = dp(10);
+        header.addView(gearButton, gearLp);
+        pane.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View sep = new View(this);
+        sep.setBackgroundColor(0x14FFFFFF);
+        pane.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), dp(14), dp(20), dp(28));
+        scroll.addView(body, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Compact session status + stop button while this device is casting.
+        statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.HORIZONTAL);
+        statusCard.setGravity(Gravity.CENTER_VERTICAL);
+        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        statusCard.setBackground(rounded(COL_CARD, 16, COL_STROKE));
+        statusDot = new View(this);
+        setStatusDotColor(0xFF6FA8FF);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        dotLp.rightMargin = dp(10);
+        statusCard.addView(statusDot, dotLp);
+        statusView = tv(localStatus, 13, COL_TEXT, false);
+        statusView.setMaxLines(2);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusCard.addView(statusView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        stopButton = tv(getString(R.string.stop_button), 12.5f, Color.WHITE, true);
+        stopButton.setGravity(Gravity.CENTER);
+        stopButton.setPadding(dp(14), dp(9), dp(14), dp(9));
+        stopButton.setBackground(focusableBg(0xFF1E3A63, 0xFF28507F, 0xFF28507F, 11, 0x33FFFFFF, COL_ACCENT));
+        stopButton.setClickable(true);
+        stopButton.setFocusable(true);
+        stopButton.setVisibility(View.GONE);
+        attachOkKey(stopButton);
+        stopButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopCasting();
+            }
+        });
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stopLp.leftMargin = dp(10);
+        statusCard.addView(stopButton, stopLp);
+        body.addView(statusCard, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Section heading: Online devices + count badge + refresh.
+        LinearLayout sectionRow = new LinearLayout(this);
+        sectionRow.setOrientation(LinearLayout.HORIZONTAL);
+        sectionRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secLp.topMargin = dp(18);
+        secLp.bottomMargin = dp(10);
+        TextView sectionTitle = tv(getString(R.string.devices_online_title), 18, Color.WHITE, true);
+        sectionTitle.setSingleLine(true);
+        sectionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sectionRow.addView(sectionTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        deviceCountBadge = tv("0", 12, COL_ACCENT, true);
+        deviceCountBadge.setGravity(Gravity.CENTER);
+        deviceCountBadge.setMinWidth(dp(28));
+        deviceCountBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        deviceCountBadge.setBackground(rounded(0x1F6FA8FF, 99, 0x336FA8FF));
+        deviceCountBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.rightMargin = dp(8);
+        sectionRow.addView(deviceCountBadge, badgeLp);
+        TextView refresh = textButton(getString(R.string.devices_refresh), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                triggerDiscoveryNow();
+            }
+        });
+        refresh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        refresh.setPadding(dp(12), dp(8), dp(12), dp(8));
+        sectionRow.addView(refresh, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(sectionRow, secLp);
+
+        deviceRows = new LinearLayout(this);
+        deviceRows.setOrientation(LinearLayout.VERTICAL);
+        body.addView(deviceRows, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        emptyState = new LinearLayout(this);
+        emptyState.setOrientation(LinearLayout.VERTICAL);
+        emptyState.setGravity(Gravity.CENTER_HORIZONTAL);
+        emptyState.setPadding(dp(8), dp(40), dp(8), dp(20));
+        DeviceGlyphView emptyGlyph = new DeviceGlyphView(this, "cast");
+        LinearLayout.LayoutParams egLp = new LinearLayout.LayoutParams(dp(76), dp(76));
+        egLp.gravity = Gravity.CENTER_HORIZONTAL;
+        emptyState.addView(emptyGlyph, egLp);
+        TextView emptyTitle = tv(getString(R.string.devices_empty_title), 16, COL_TEXT, true);
+        emptyTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        etLp.topMargin = dp(16);
+        emptyState.addView(emptyTitle, etLp);
+        TextView emptyBody = bodyText(getString(R.string.devices_empty_body));
+        emptyBody.setGravity(Gravity.CENTER);
+        emptyBody.setPadding(dp(8), dp(6), dp(8), 0);
+        emptyState.addView(emptyBody, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(emptyState, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        discoveryNote = tv(getString(R.string.devices_searching_note), 12, COL_DIM, false);
+        discoveryNote.setGravity(Gravity.CENTER);
+        discoveryNote.setPadding(dp(8), dp(16), dp(8), 0);
+        body.addView(discoveryNote, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        pane.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return pane;
+    }
+
+    private FrameLayout buildSettingsPane() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(COL_BG);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        LinearLayout pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        pane.setBackgroundColor(COL_BG);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(14), dp(12), dp(10));
+        TextView title = tv(getString(R.string.settings_title), 24, Color.WHITE, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        closeSettingsButton = makeIconButton(R.drawable.ic_close, getString(R.string.close_cd));
+        closeSettingsButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSettings();
+            }
+        });
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+        closeLp.leftMargin = dp(10);
+        header.addView(closeSettingsButton, closeLp);
+        pane.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View sep = new View(this);
+        sep.setBackgroundColor(0x14FFFFFF);
+        pane.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        settingsScroll = new ScrollView(this);
+        settingsScroll.setFillViewport(true);
+        settingsScroll.setClipToPadding(false);
+        settingsScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        settingsBody = new LinearLayout(this);
+        settingsBody.setOrientation(LinearLayout.VERTICAL);
+        settingsScroll.addView(settingsBody, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- This device ----
+        settingsBody.addView(microLabel(R.string.this_device_section));
+        LinearLayout devCard = card();
+        TextView nameLabel = tv(getString(R.string.this_device_name_hint), 12, COL_MUTED, false);
+        devCard.addView(nameLabel);
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams nrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nrLp.topMargin = dp(6);
+        nameEdit = makeInput(getString(R.string.this_device_name_hint), InputType.TYPE_CLASS_TEXT);
+        nameEdit.setText(receiverName);
+        nameEdit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        nameEdit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        nameRow.addView(nameEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView saveName = textButton(getString(R.string.save_name_button), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                saveDeviceName();
+            }
+        });
+        LinearLayout.LayoutParams snLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        snLp.leftMargin = dp(8);
+        nameRow.addView(saveName, snLp);
+        devCard.addView(nameRow, nrLp);
+        localIpValue = tv("", 12.5f, COL_MUTED, false);
+        localIpValue.setPadding(0, dp(10), 0, 0);
+        devCard.addView(localIpValue);
+        localModelValue = tv("", 12.5f, COL_MUTED, false);
+        localModelValue.setPadding(0, dp(3), 0, 0);
+        devCard.addView(localModelValue);
+        settingsBody.addView(devCard);
+
+        // ---- Manual connection ----
+        settingsBody.addView(microLabel(R.string.manual_connection_section));
+        LinearLayout manCard = card();
+        manCard.addView(bodyText(getString(R.string.manual_connection_desc)));
+        ipEdit = makeInput(getString(R.string.ip_hint),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        String lastHost = prefs.getString("last_host", "");
+        ipEdit.setText(lastHost != null ? lastHost : "");
+        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ipLp.topMargin = dp(8);
+        manCard.addView(ipEdit, ipLp);
+        TextView manBtn = textButton(getString(R.string.manual_connect_button), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String h = ipEdit != null && ipEdit.getText() != null ? ipEdit.getText().toString().trim() : "";
+                if (h.isEmpty()) {
+                    Toast.makeText(MainActivity.this, R.string.toast_pick_tv, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                closeSettings();
+                startCastTo(h, h);
+            }
+        });
+        LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mbLp.topMargin = dp(10);
+        manCard.addView(manBtn, mbLp);
+        settingsBody.addView(manCard);
+
+        // ---- Quality ----
+        settingsBody.addView(microLabel(R.string.label_quality));
+        LinearLayout qualityCard = card();
+        LinearLayout bitrateRow = new LinearLayout(this);
+        bitrateRow.setOrientation(LinearLayout.HORIZONTAL);
+        bitrateRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bitrateLabel = tv(getString(R.string.bitrate_label_short), 14, 0xFFC8D6E8, false);
+        bitrateRow.addView(bitrateLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bitrateValue = tv("", 17, Color.WHITE, true);
+        bitrateRow.addView(bitrateValue);
+        qualityCard.addView(bitrateRow);
+        bitrateSeek = new SeekBar(this);
+        bitrateSeek.setMax(BITRATE_MBPS.length - 1);
+        bitrateSeek.setProgress(bitrateIdx);
+        bitrateSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF4F9DFF));
+        bitrateSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFF6FA8FF));
+        bitrateSeek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF1E3554));
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp.topMargin = dp(4);
+        qualityCard.addView(bitrateSeek, seekLp);
+        LinearLayout rangeRow = new LinearLayout(this);
+        rangeRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView minLabel = tv(getString(R.string.bitrate_range_min, BITRATE_MBPS[0]), 11, COL_DIM, false);
+        rangeRow.addView(minLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView maxLabel = tv(getString(R.string.bitrate_range_max, BITRATE_MBPS[BITRATE_MBPS.length - 1]),
+                11, COL_DIM, false);
+        rangeRow.addView(maxLabel);
+        qualityCard.addView(rangeRow);
+        bitrateHint = bodyText("");
+        bitrateHint.setPadding(0, dp(4), 0, 0);
+        qualityCard.addView(bitrateHint);
+        bitrateSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (progress < 0) progress = 0;
+                if (progress >= BITRATE_MBPS.length) progress = BITRATE_MBPS.length - 1;
+                bitrateIdx = progress;
+                updateBitrateUi();
+                if (fromUser) saveQualityPrefs();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                saveQualityPrefs();
+            }
+        });
+        qualityCard.addView(divider());
+        LinearLayout gameRow = new LinearLayout(this);
+        gameRow.setOrientation(LinearLayout.HORIZONTAL);
+        gameRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout gameText = new LinearLayout(this);
+        gameText.setOrientation(LinearLayout.VERTICAL);
+        gameText.addView(tv(getString(R.string.game_mode_title), 15, COL_TEXT, false));
+        TextView gameSub = tv(getString(R.string.game_mode_sub), 12, COL_MUTED, false);
+        gameSub.setPadding(0, dp(2), 0, 0);
+        gameText.addView(gameSub);
+        gameRow.addView(gameText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gameModeSwitch = styledSwitch(new Switch(this));
+        gameRow.addView(gameModeSwitch);
+        qualityCard.addView(gameRow);
+        gameModeSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                saveQualityPrefs();
+            }
+        });
+        settingsBody.addView(qualityCard);
+
+        // ---- Transmission ----
+        settingsBody.addView(microLabel(R.string.label_cast));
+        LinearLayout castCard = card();
+        LinearLayout appRow = new LinearLayout(this);
+        appRow.setOrientation(LinearLayout.HORIZONTAL);
+        appRow.setGravity(Gravity.CENTER_VERTICAL);
+        appRow.addView(tv(getString(R.string.switch_app_mode), 15, COL_TEXT, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        appModeSwitch = styledSwitch(new Switch(this));
+        appRow.addView(appModeSwitch);
+        castCard.addView(appRow);
+        appSpinner = new Spinner(this);
+        appAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, appLabels);
+        appAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        appSpinner.setAdapter(appAdapter);
+        LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        appLp.topMargin = dp(4);
+        castCard.addView(appSpinner, appLp);
+        appModeSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                updateAppPickerVisibility();
+            }
+        });
+        settingsBody.addView(castCard);
+
+        // ---- Screen scaling ----
+        settingsBody.addView(microLabel(R.string.scale_section));
+        LinearLayout scaleCard = card();
+        LinearLayout scaleRow = new LinearLayout(this);
+        scaleRow.setOrientation(LinearLayout.HORIZONTAL);
+        scaleChips = new TextView[3];
+        int[] scaleLabels = {R.string.scale_fill, R.string.scale_fit, R.string.scale_stretch};
+        for (int i = 0; i < 3; i++) {
+            TextView chip = makeScaleChip(getString(scaleLabels[i]), i);
+            scaleChips[i] = chip;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            scaleRow.addView(chip, lp);
+        }
+        scaleCard.addView(scaleRow);
+        TextView scaleHint = bodyText(getString(R.string.scale_hint));
+        scaleHint.setPadding(0, dp(10), 0, 0);
+        scaleCard.addView(scaleHint);
+        settingsBody.addView(scaleCard);
+
+        // ---- Remote control (accessibility) ----
+        settingsBody.addView(microLabel(R.string.a11y_section));
+        LinearLayout a11yCard = card();
+        a11yCard.addView(bodyText(getString(R.string.a11y_desc)));
+        a11yStatusView = tv("", 12, COL_MUTED, false);
+        a11yStatusView.setPadding(0, dp(8), 0, 0);
+        a11yCard.addView(a11yStatusView);
+        TextView a11yBtn = textButton(getString(R.string.a11y_open_settings), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAccessibilitySettings();
+            }
+        });
+        LinearLayout.LayoutParams a11yLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        a11yLp.topMargin = dp(10);
+        a11yCard.addView(a11yBtn, a11yLp);
+        settingsBody.addView(a11yCard);
+
+        // ---- Updates ----
+        settingsBody.addView(microLabel(R.string.update_section));
+        LinearLayout upCard = card();
+        upCard.addView(tv("LeanMirror " + OtaUpdater.installedVersionName(this), 13, COL_MUTED, false));
+        TextView checkUpdates = textButton(getString(R.string.update_check), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                maybeCheckUpdates(true);
+            }
+        });
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        upLp.topMargin = dp(10);
+        upCard.addView(checkUpdates, upLp);
+        settingsBody.addView(upCard);
+
+        pane.addView(settingsScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        overlay.addView(pane, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return overlay;
+    }
+
+    private void updateSettingsBodyPadding() {
+        if (settingsBody == null) return;
+        int wDp = getResources().getConfiguration().screenWidthDp;
+        if (wDp <= 0) {
+            wDp = Math.round(getResources().getDisplayMetrics().widthPixels
+                    / getResources().getDisplayMetrics().density);
+        }
+        int side = dp(Math.max(16f, (wDp - 680) / 2f));
+        settingsBody.setPadding(side, dp(10), side, dp(32));
+    }
+
+    private FrameLayout buildReceiverPane() {
+        FrameLayout pane = new FrameLayout(this);
+        pane.setBackgroundColor(Color.BLACK);
+        pane.setClipChildren(true);
+        pane.setFocusable(true);
+        pane.setFocusableInTouchMode(true);
+
+        surfaceView = new SurfaceView(this);
+        FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+        surfaceView.setLayoutParams(svLp);
+        surfaceView.getHolder().setFormat(PixelFormat.OPAQUE);
+        surfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                viewW = width;
+                viewH = height;
+                outputSurface = holder.getSurface();
+                outputW = width;
+                outputH = height;
+                attachOutputSurface();
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                outputSurface = null;
+                ReceiverService rs = ReceiverService.getInstance();
+                if (rs != null) rs.setOutputSurface(null, 0, 0);
+            }
+        });
+        pane.addView(surfaceView);
+
+        toastView = tv("", 15, Color.WHITE, true);
+        toastView.setGravity(Gravity.CENTER);
+        toastView.setPadding(dp(20), dp(10), dp(20), dp(10));
+        toastView.setBackground(rounded(0xF212294A, 24, 0x44FFFFFF));
+        toastView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tl.bottomMargin = dp(34);
+        tl.leftMargin = dp(16);
+        tl.rightMargin = dp(16);
+        pane.addView(toastView, tl);
+        return pane;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Settings open/close/focus
+    // ---------------------------------------------------------------------------------------------
+    private void openSettings() {
+        if (settingsOpen || streaming) return;
+        settingsOpen = true;
+        localIp = findLocalIp();
+        updateLocalDeviceLabels();
+        refreshAccessibilityUi();
+        updateScaleChipStyles();
+        if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+        if (settingsPane != null) settingsPane.setVisibility(View.VISIBLE);
+        if (homePane != null) homePane.setVisibility(View.GONE);
+        if (isTv && closeSettingsButton != null) closeSettingsButton.requestFocus();
+    }
+
+    private void closeSettings() {
+        if (!settingsOpen) return;
+        settingsOpen = false;
+        hideKeyboard();
+        if (nameEdit != null) nameEdit.clearFocus();
+        if (ipEdit != null) ipEdit.clearFocus();
+        if (settingsPane != null) settingsPane.setVisibility(View.GONE);
+        if (homePane != null && !streaming) homePane.setVisibility(View.VISIBLE);
+        if (isTv) focusDefault();
+    }
+
+    private void hideKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            View f = getCurrentFocus();
+            if (imm != null && f != null) imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void focusDefault() {
+        if (!isTv || streaming || settingsOpen) return;
+        if (deviceRows != null && deviceRows.getChildCount() > 0) {
+            View row = deviceRows.getChildAt(0);
+            if (row instanceof ViewGroup && ((ViewGroup) row).getChildCount() > 0) {
+                View first = ((ViewGroup) row).getChildAt(0);
+                if (first != null && first.isFocusable()) {
+                    first.requestFocus();
+                    return;
+                }
+            }
+        }
+        if (gearButton != null) gearButton.requestFocus();
+    }
+
+    private void saveDeviceName() {
+        if (nameEdit == null) return;
+        String name = nameEdit.getText() != null ? nameEdit.getText().toString().trim().replaceAll("\\s+", " ") : "";
+        if (name.isEmpty()) {
+            Toast.makeText(this, R.string.toast_name_empty, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (name.length() > 40) name = name.substring(0, 40);
+        prefs.edit().putString("receiver_name", name).apply();
+        receiverName = name;
+        nameEdit.setText(name);
+        hideKeyboard();
+        nameEdit.clearFocus();
+        updateLocalDeviceLabels();
+        Toast.makeText(this, R.string.name_saved_toast, Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateLocalDeviceLabels() {
+        String ipText = localIp != null ? localIp : getString(R.string.no_network);
+        if (localDeviceView != null) {
+            localDeviceView.setText(getString(R.string.device_subtitle_format, receiverName, ipText));
+        }
+        if (localIpValue != null) {
+            localIpValue.setText(getString(R.string.local_ip_format, ipText));
+        }
+        if (localModelValue != null) {
+            String model = Build.MODEL == null ? "" : Build.MODEL.trim();
+            if (model.isEmpty()) model = getString(R.string.device_model_unknown);
+            localModelValue.setText(getString(R.string.local_model_format, model));
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Device grid
+    // ---------------------------------------------------------------------------------------------
+    private int computeColumns() {
+        int wDp = getResources().getConfiguration().screenWidthDp;
+        if (wDp <= 0) {
+            wDp = Math.round(getResources().getDisplayMetrics().widthPixels
+                    / getResources().getDisplayMetrics().density);
+        }
+        if (wDp < 400) return 2;
+        if (wDp < 720) return 3;
+        if (wDp < 1100) return 4;
+        return 5;
+    }
+
+    private void rebuildDeviceGrid() {
+        if (deviceRows == null) return;
+        deviceRows.removeAllViews();
+        List<Device> list = new ArrayList<>(devices.values());
+        Collections.sort(list, new java.util.Comparator<Device>() {
+            @Override
+            public int compare(Device a, Device b) {
+                int c = a.name.compareToIgnoreCase(b.name);
+                return c != 0 ? c : a.host.compareTo(b.host);
+            }
+        });
+        int cols = computeColumns();
+        int gap = dp(10);
+        for (int i = 0; i < list.size(); i += cols) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) rowLp.topMargin = gap;
+            deviceRows.addView(row, rowLp);
+            for (int c = 0; c < cols; c++) {
+                View cell;
+                if (i + c < list.size()) {
+                    cell = makeDeviceCard(list.get(i + c));
+                } else {
+                    cell = new View(this);
+                    cell.setFocusable(false);
+                    cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                }
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (c > 0) lp.leftMargin = gap;
+                row.addView(cell, lp);
+            }
+        }
+    }
+
+    private View makeDeviceCard(final Device d) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(10), dp(14), dp(10), dp(12));
+        card.setMinimumHeight(dp(150));
+        card.setBackground(focusableBg(COL_CARD, COL_CARD_PRESSED, 0xFF16325A, 18, COL_STROKE, COL_ACCENT));
+        card.setClickable(true);
+        card.setFocusable(true);
+        attachOkKey(card);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startCastTo(d.host, d.name);
+            }
+        });
+        String model = d.model != null && !d.model.trim().isEmpty()
+                ? d.model.trim() : getString(R.string.device_model_unknown);
+        card.setContentDescription(d.name + ", " + d.host + ", " + model);
+
+        DeviceGlyphView glyph = new DeviceGlyphView(this, d.type);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(58), dp(58));
+        glp.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(glyph, glp);
+
+        TextView name = tv(d.name, 14, Color.WHITE, true);
+        name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nameLp.topMargin = dp(10);
+        card.addView(name, nameLp);
+
+        TextView ip = tv(d.host, 12, 0xFF9CC4FF, false);
+        ip.setGravity(Gravity.CENTER);
+        ip.setSingleLine(true);
+        ip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ipLp.topMargin = dp(3);
+        card.addView(ip, ipLp);
+
+        TextView modelView = tv(model, 11, COL_DIM, false);
+        modelView.setGravity(Gravity.CENTER);
+        modelView.setSingleLine(true);
+        modelView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(3);
+        card.addView(modelView, mlp);
+        return card;
+    }
+
+    private void updateDeviceListUi() {
+        int n = devices.size();
+        if (deviceCountBadge != null) {
+            deviceCountBadge.setText(String.valueOf(n));
+            deviceCountBadge.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+        }
+        if (emptyState != null) emptyState.setVisibility(n == 0 ? View.VISIBLE : View.GONE);
+        if (deviceRows != null) deviceRows.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
+        if (discoveryNote != null) {
+            discoveryNote.setText(n == 0 ? R.string.devices_searching_note : R.string.devices_found_note);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Screen scaling (receiver + live push to the target being cast to)
+    // ---------------------------------------------------------------------------------------------
     private void styleScaleChip(TextView tv, boolean selected, boolean focused) {
-        tv.setTextColor(selected ? 0xFFFFFFFF : 0xFF93A9C6);
+        tv.setTextColor(selected ? Color.WHITE : 0xFF93A9C6);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(isTv ? 14 : 11));
-        bg.setColor(selected ? (isTv ? 0xE61D3A63 : 0xFF1C3B68) : (isTv ? 0xCC0D1B2E : 0xFF0D1B2E));
-        bg.setStroke(Math.max(focused ? 2 : 1, dp(1)), focused ? 0xFF6FA8FF : (selected ? 0x33FFFFFF : 0x1FFFFFFF));
+        bg.setCornerRadius(dp(11));
+        bg.setColor(selected ? 0xFF1C3B68 : COL_CARD);
+        bg.setStroke(Math.max(focused ? 2 : 1, dp(1)),
+                focused ? COL_ACCENT : (selected ? 0x33FFFFFF : 0x1FFFFFFF));
         tv.setBackground(bg);
     }
 
+    private String scaleName(int mode) {
+        switch (mode) {
+            case SCALE_FIT:
+                return getString(R.string.scale_fit);
+            case SCALE_STRETCH:
+                return getString(R.string.scale_stretch);
+            case SCALE_FILL:
+            default:
+                return getString(R.string.scale_fill);
+        }
+    }
+
     private TextView makeScaleChip(String label, final int mode) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setGravity(Gravity.CENTER);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 15 : 12);
-        tv.setPadding(dp(isTv ? 12 : 6), dp(isTv ? 13 : 10), dp(isTv ? 12 : 6), dp(isTv ? 13 : 10));
-        tv.setFocusable(true);
-        tv.setClickable(true);
-        tv.setFocusableInTouchMode(false);
-        tv.setOnClickListener(new View.OnClickListener() {
+        TextView chip = tv(label, 12.5f, 0xFF93A9C6, true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(6), dp(10), dp(6), dp(10));
+        chip.setFocusable(true);
+        chip.setClickable(true);
+        chip.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 onScaleChipClicked(mode);
             }
         });
-        tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+        chip.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 updateScaleChipStyles();
             }
         });
-        if (isTv) {
-            tv.setOnKeyListener(new View.OnKeyListener() {
-                @Override
-                public boolean onKey(View v, int keyCode, KeyEvent event) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                            if (tabPhone != null) tabPhone.requestFocus();
-                            return true;
-                        }
-                        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return true;
-                        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                            int next = mode + (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
-                            if (tvScaleChips != null && next >= 0 && next < 3 && tvScaleChips[next] != null) {
-                                tvScaleChips[next].requestFocus();
-                            }
-                            return true;
-                        }
-                        if (isOkKey(keyCode)) {
-                            if (event.getRepeatCount() == 0) v.performClick();
-                            return true;
-                        }
-                    } else if (event.getAction() == KeyEvent.ACTION_UP && isOkKey(keyCode)) {
-                        return true;
-                    }
-                    return false;
-                }
-            });
-        }
-        return tv;
+        attachOkKey(chip);
+        return chip;
     }
 
     private void onScaleChipClicked(int mode) {
         if (mode < 0 || mode > 2) return;
         scaleMode = mode;
-        if (isTv) {
-            ReceiverService rs = ReceiverService.getInstance();
-            if (rs != null) rs.setScaleMode(mode);
-            else prefs.edit().putInt("mirror_scale_v3", mode).apply();
-        } else {
-            prefs.edit().putInt("mirror_scale_v3", mode).apply();
-            pushScaleToTv(mode);
-        }
+        prefs.edit().putInt("mirror_scale_v3", mode).apply();
+        ReceiverService rs = ReceiverService.getInstance();
+        if (rs != null) rs.setScaleMode(mode);
+        if (MirrorService.running) pushScaleToTv(mode);
         updateScaleChipStyles();
-        if (isTv) showToast(getString(R.string.scale_toast_format, scaleName(scaleMode)), 1600);
+        String label = getString(R.string.scale_toast_format, scaleName(scaleMode));
+        if (streaming) showToast(label, 1600);
+        else Toast.makeText(this, label, Toast.LENGTH_SHORT).show();
     }
 
     private void updateScaleChipStyles() {
-        if (tvScaleChips != null) {
-            for (int i = 0; i < 3; i++) {
-                if (tvScaleChips[i] != null) {
-                    styleScaleChip(tvScaleChips[i], scaleMode == i, tvScaleChips[i].hasFocus());
-                }
-            }
-        }
-        if (phoneScaleChips != null) {
-            for (int i = 0; i < 3; i++) {
-                if (phoneScaleChips[i] != null) {
-                    styleScaleChip(phoneScaleChips[i], scaleMode == i, phoneScaleChips[i].hasFocus());
-                }
+        if (scaleChips == null) return;
+        for (int i = 0; i < 3; i++) {
+            if (scaleChips[i] != null) {
+                styleScaleChip(scaleChips[i], scaleMode == i, scaleChips[i].hasFocus());
             }
         }
     }
 
-    private boolean isScaleChipFocused() {
-        View f = getCurrentFocus();
-        if (f == null || tvScaleChips == null) return false;
-        for (TextView t : tvScaleChips) {
-            if (t == f) return true;
-        }
-        return false;
-    }
-
-    /** Phone changed scaling while casting: tell the TV's HTTP server (best effort, one shot). */
+    /** Sender changed scaling while casting: tell the receiving device's HTTP server. */
     private void pushScaleToTv(final int mode) {
-        if (isTv || !MirrorService.running) return;
+        if (!MirrorService.running) return;
         final String host = MirrorService.targetHost;
         if (host == null || host.isEmpty()) return;
         Thread t = new Thread(new Runnable() {
@@ -719,561 +1441,8 @@ public class MainActivity extends Activity {
         t.start();
     }
 
-    // =============================================================================================
-    // PHONE SENDER TAB
-    // =============================================================================================
-    private int dp(float v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
-    }
-
-    private void buildPhoneLayout() {
-        LinearLayout vertical = new LinearLayout(this);
-        vertical.setOrientation(LinearLayout.VERTICAL);
-        vertical.setBackgroundColor(0xFF061222);
-        // Android 15+ draws apps edge-to-edge: keep the app bar below the status bar / camera
-        // cutout and the content above the gesture bar.
-        vertical.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int top, bottom, left, right;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    android.graphics.Insets bars = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
-                                    | WindowInsets.Type.ime());
-                    top = bars.top;
-                    bottom = bars.bottom;
-                    left = bars.left;
-                    right = bars.right;
-                } else {
-                    top = insets.getSystemWindowInsetTop();
-                    bottom = insets.getSystemWindowInsetBottom();
-                    left = insets.getSystemWindowInsetLeft();
-                    right = insets.getSystemWindowInsetRight();
-                    if (Build.VERSION.SDK_INT >= 28) {
-                        android.view.DisplayCutout dc = insets.getDisplayCutout();
-                        if (dc != null) {
-                            top = Math.max(top, dc.getSafeInsetTop());
-                            bottom = Math.max(bottom, dc.getSafeInsetBottom());
-                            left = Math.max(left, dc.getSafeInsetLeft());
-                            right = Math.max(right, dc.getSafeInsetRight());
-                        }
-                    }
-                }
-                if (v.getPaddingLeft() != left || v.getPaddingTop() != top
-                        || v.getPaddingRight() != right || v.getPaddingBottom() != bottom) {
-                    v.setPadding(left, top, right, bottom);
-                }
-                return insets;
-            }
-        });
-
-        // App bar: wordmark
-        LinearLayout appBar = new LinearLayout(this);
-        appBar.setOrientation(LinearLayout.HORIZONTAL);
-        appBar.setGravity(Gravity.CENTER_VERTICAL);
-        appBar.setPadding(dp(20), dp(14), dp(10), dp(4));
-        TextView brand = new TextView(this);
-        brand.setText("LeanMirror");
-        brand.setTextColor(Color.WHITE);
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        brand.setTypeface(Typeface.DEFAULT_BOLD);
-        brand.setLetterSpacing(0.01f);
-        appBar.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        vertical.addView(appBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // Segmented tabs
-        GradientDrawable tabBg = new GradientDrawable();
-        tabBg.setColor(0xFF0D1B2E);
-        tabBg.setCornerRadius(dp(14));
-        tabBg.setStroke(Math.max(1, dp(1)), 0x1FFFFFFF);
-        tabsRow.setBackground(tabBg);
-        tabsRow.setPadding(dp(4), dp(4), dp(4), dp(4));
-        for (TextView t : new TextView[]{tabTv, tabPhone}) {
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            t.setPadding(dp(8), dp(10), dp(8), dp(10));
-            t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tabsLp.leftMargin = dp(16);
-        tabsLp.rightMargin = dp(16);
-        tabsLp.topMargin = dp(2);
-        tabsLp.bottomMargin = dp(4);
-        vertical.addView(tabsRow, tabsLp);
-
-        FrameLayout content = new FrameLayout(this);
-        vertical.addView(content, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        phoneScroll = buildPhoneScroll();
-        content.addView(phoneScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        tvInfoPhonePane = buildInfoPane(getString(R.string.tv_tab_title), getString(R.string.tv_tab_body));
-        tvInfoPhonePane.setVisibility(View.GONE);
-        content.addView(tvInfoPhonePane, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        setContentView(vertical);
-        vertical.requestApplyInsets();
-
-        // Restore user preferences (bitrate slider + game mode switch).
-        int savedMbps = prefs.getInt("pref_bitrate_mbps", BITRATE_MBPS[DEFAULT_BITRATE_INDEX]);
-        bitrateIdx = DEFAULT_BITRATE_INDEX;
-        for (int i = 0; i < BITRATE_MBPS.length; i++) {
-            if (BITRATE_MBPS[i] == savedMbps) bitrateIdx = i;
-        }
-        if (bitrateSeek != null) bitrateSeek.setProgress(bitrateIdx);
-        if (gameModeSwitch != null) gameModeSwitch.setChecked(prefs.getBoolean("pref_game_mode", false));
-        updateBitrateUi();
-        scaleMode = prefs.getInt("mirror_scale_v3", SCALE_FILL);
-        if (scaleMode < 0 || scaleMode > 2) scaleMode = SCALE_FILL;
-        updateScaleChipStyles();
-
-        loadInstalledApps();
-        updateAppPickerVisibility();
-        startDiscovery();
-    }
-
-    private ScrollView buildPhoneScroll() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(0xFF061222);
-        scroll.setClipToPadding(false);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(8), dp(16), dp(22));
-        scroll.addView(root, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // ---- Status banner ----
-        LinearLayout statusCard = new LinearLayout(this);
-        statusCard.setOrientation(LinearLayout.HORIZONTAL);
-        statusCard.setGravity(Gravity.CENTER_VERTICAL);
-        statusCard.setPadding(dp(14), dp(13), dp(14), dp(13));
-        statusCard.setBackground(rounded(0xFF0D1B2E, 14, 0x1FFFFFFF));
-        statusDot = new View(this);
-        GradientDrawable dot = new GradientDrawable();
-        dot.setShape(GradientDrawable.OVAL);
-        dot.setColor(0xFF6FA8FF);
-        statusDot.setBackground(dot);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
-        dotLp.rightMargin = dp(10);
-        statusCard.addView(statusDot, dotLp);
-        statusView = new TextView(this);
-        statusView.setText(R.string.status_not_mirroring);
-        statusView.setTextColor(0xFFEAF1FA);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        statusView.setMaxLines(2);
-        statusCard.addView(statusView, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.bottomMargin = dp(14);
-        root.addView(statusCard, statusLp);
-
-        // ---- TV ----
-        root.addView(microLabel(R.string.label_tv));
-        LinearLayout tvRow = new LinearLayout(this);
-        tvRow.setOrientation(LinearLayout.HORIZONTAL);
-        tvRow.setGravity(Gravity.CENTER_VERTICAL);
-        deviceSpinner = new Spinner(this);
-        deviceAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, deviceLabels);
-        deviceAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        deviceSpinner.setAdapter(deviceAdapter);
-        deviceSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (position >= 0 && position < deviceLabels.size()) {
-                    String label = deviceLabels.get(position);
-                    String host = deviceHosts.get(label);
-                    if (host != null) {
-                        selectedHost = host;
-                        if (ipEdit != null) ipEdit.setText(host);
-                    }
-                }
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
-        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tvRow.addView(deviceSpinner, spinLp);
-
-        TextView refreshBtn = new TextView(this);
-        refreshBtn.setText(R.string.find_tv_button);
-        refreshBtn.setTextColor(0xFFEAF1FA);
-        refreshBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        refreshBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        refreshBtn.setGravity(Gravity.CENTER);
-        refreshBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
-        refreshBtn.setBackground(rounded(0xFF18324F, 10, 0x22FFFFFF));
-        refreshBtn.setClickable(true);
-        refreshBtn.setFocusable(true);
-        refreshBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                triggerDiscoveryNow();
-            }
-        });
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.leftMargin = dp(8);
-        tvRow.addView(refreshBtn, rlp);
-        root.addView(tvRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        discoveryNote = new TextView(this);
-        discoveryNote.setText(R.string.discovery_searching);
-        discoveryNote.setTextColor(0xFF7F96B3);
-        discoveryNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        discoveryNote.setPadding(dp(2), dp(5), 0, dp(6));
-        root.addView(discoveryNote);
-
-        ipEdit = new EditText(this);
-        ipEdit.setHint(R.string.ip_hint);
-        ipEdit.setHintTextColor(0xFF5F7694);
-        ipEdit.setTextColor(Color.WHITE);
-        ipEdit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        ipEdit.setSingleLine(true);
-        ipEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        ipEdit.setPadding(dp(12), dp(11), dp(12), dp(11));
-        ipEdit.setBackground(rounded(0xFF0D1B2E, 12, 0x1FFFFFFF));
-        String lastHost = prefs.getString("last_host", "");
-        ipEdit.setText(selectedHost != null ? selectedHost : (lastHost != null ? lastHost : ""));
-        if (!lastHost.isEmpty()) selectedHost = lastHost;
-        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ipLp.bottomMargin = dp(4);
-        root.addView(ipEdit, ipLp);
-
-        // ---- Remote control by the TV (optional, enabled by the user in Android Settings) ----
-        root.addView(microLabel(R.string.a11y_section));
-        LinearLayout a11yCard = card();
-        TextView a11yDesc = new TextView(this);
-        a11yDesc.setText(R.string.a11y_desc);
-        a11yDesc.setTextColor(0xFF9FB6D2);
-        a11yDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        a11yDesc.setLineSpacing(0, 1.15f);
-        a11yCard.addView(a11yDesc);
-        a11yStatusView = new TextView(this);
-        a11yStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        a11yStatusView.setPadding(0, dp(8), 0, 0);
-        a11yCard.addView(a11yStatusView);
-        TextView a11yBtn = new TextView(this);
-        a11yBtn.setText(R.string.a11y_open_settings);
-        a11yBtn.setTextColor(0xFFEAF1FA);
-        a11yBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        a11yBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        a11yBtn.setGravity(Gravity.CENTER);
-        a11yBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
-        a11yBtn.setBackground(rounded(0xFF18324F, 10, 0x22FFFFFF));
-        a11yBtn.setClickable(true);
-        a11yBtn.setFocusable(true);
-        a11yBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openAccessibilitySettings();
-            }
-        });
-        LinearLayout.LayoutParams a11yLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        a11yLp.topMargin = dp(10);
-        a11yCard.addView(a11yBtn, a11yLp);
-        root.addView(a11yCard);
-
-        // ---- Transmission ----
-        root.addView(microLabel(R.string.label_cast));
-        LinearLayout castCard = card();
-        LinearLayout appRow = new LinearLayout(this);
-        appRow.setOrientation(LinearLayout.HORIZONTAL);
-        appRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView appModeLabel = new TextView(this);
-        appModeLabel.setText(R.string.switch_app_mode);
-        appModeLabel.setTextColor(0xFFEAF1FA);
-        appModeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        appRow.addView(appModeLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        appModeSwitch = styledSwitch(new Switch(this));
-        appRow.addView(appModeSwitch);
-        castCard.addView(appRow);
-        appSpinner = new Spinner(this);
-        appAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, appLabels);
-        appAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        appSpinner.setAdapter(appAdapter);
-        LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        appLp.topMargin = dp(4);
-        castCard.addView(appSpinner, appLp);
-        appModeSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                updateAppPickerVisibility();
-            }
-        });
-        root.addView(castCard);
-
-        // ---- Quality ----
-        root.addView(microLabel(R.string.label_quality));
-        LinearLayout qualityCard = card();
-        LinearLayout bitrateRow = new LinearLayout(this);
-        bitrateRow.setOrientation(LinearLayout.HORIZONTAL);
-        bitrateRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView bitrateLabel = new TextView(this);
-        bitrateLabel.setText(R.string.bitrate_label_short);
-        bitrateLabel.setTextColor(0xFFC8D6E8);
-        bitrateLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        bitrateRow.addView(bitrateLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bitrateValue = new TextView(this);
-        bitrateValue.setTextColor(Color.WHITE);
-        bitrateValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        bitrateValue.setTypeface(Typeface.DEFAULT_BOLD);
-        bitrateRow.addView(bitrateValue);
-        qualityCard.addView(bitrateRow);
-
-        bitrateSeek = new SeekBar(this);
-        bitrateSeek.setMax(BITRATE_MBPS.length - 1);
-        bitrateSeek.setProgress(bitrateIdx);
-        bitrateSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF4F9DFF));
-        bitrateSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFF6FA8FF));
-        bitrateSeek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF1E3554));
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        seekLp.topMargin = dp(4);
-        qualityCard.addView(bitrateSeek, seekLp);
-
-        LinearLayout rangeRow = new LinearLayout(this);
-        rangeRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView minLabel = new TextView(this);
-        minLabel.setText(getString(R.string.bitrate_range_min, BITRATE_MBPS[0]));
-        minLabel.setTextColor(0xFF6F86A4);
-        minLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        rangeRow.addView(minLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView maxLabel = new TextView(this);
-        maxLabel.setText(getString(R.string.bitrate_range_max, BITRATE_MBPS[BITRATE_MBPS.length - 1]));
-        maxLabel.setTextColor(0xFF6F86A4);
-        maxLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        rangeRow.addView(maxLabel);
-        qualityCard.addView(rangeRow);
-
-        bitrateHint = new TextView(this);
-        bitrateHint.setTextColor(0xFF9FB6D2);
-        bitrateHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        bitrateHint.setPadding(0, dp(4), 0, 0);
-        qualityCard.addView(bitrateHint);
-        bitrateSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (progress < 0) progress = 0;
-                if (progress >= BITRATE_MBPS.length) progress = BITRATE_MBPS.length - 1;
-                bitrateIdx = progress;
-                updateBitrateUi();
-                if (fromUser) saveQualityPrefs();
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                saveQualityPrefs();
-            }
-        });
-
-        qualityCard.addView(divider());
-
-        LinearLayout gameRow = new LinearLayout(this);
-        gameRow.setOrientation(LinearLayout.HORIZONTAL);
-        gameRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout gameText = new LinearLayout(this);
-        gameText.setOrientation(LinearLayout.VERTICAL);
-        TextView gameTitle = new TextView(this);
-        gameTitle.setText(R.string.game_mode_title);
-        gameTitle.setTextColor(0xFFEAF1FA);
-        gameTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        gameText.addView(gameTitle);
-        TextView gameSub = new TextView(this);
-        gameSub.setText(R.string.game_mode_sub);
-        gameSub.setTextColor(0xFF7F96B3);
-        gameSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        gameSub.setPadding(0, dp(2), 0, 0);
-        gameText.addView(gameSub);
-        gameRow.addView(gameText, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        gameModeSwitch = styledSwitch(new Switch(this));
-        gameRow.addView(gameModeSwitch);
-        qualityCard.addView(gameRow);
-        gameModeSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                saveQualityPrefs();
-            }
-        });
-        root.addView(qualityCard);
-
-        // ---- Screen scaling (receiver side, applied when casting) ----
-        root.addView(microLabel(R.string.scale_section));
-        LinearLayout scaleCard = card();
-        LinearLayout scaleRow = new LinearLayout(this);
-        scaleRow.setOrientation(LinearLayout.HORIZONTAL);
-        phoneScaleChips = new TextView[3];
-        int[] scaleLabels = {R.string.scale_fill, R.string.scale_fit, R.string.scale_stretch};
-        for (int i = 0; i < 3; i++) {
-            TextView chip = makeScaleChip(getString(scaleLabels[i]), i);
-            phoneScaleChips[i] = chip;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(8);
-            scaleRow.addView(chip, lp);
-        }
-        scaleCard.addView(scaleRow);
-        TextView scaleHint = new TextView(this);
-        scaleHint.setText(R.string.scale_hint);
-        scaleHint.setTextColor(0xFF9FB6D2);
-        scaleHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        scaleHint.setLineSpacing(0, 1.15f);
-        scaleHint.setPadding(0, dp(10), 0, 0);
-        scaleCard.addView(scaleHint);
-        root.addView(scaleCard);
-
-        // ---- Start / Stop ----
-        startButton = new Button(this);
-        startButton.setText(R.string.start_button);
-        startButton.setAllCaps(false);
-        startButton.setTextColor(Color.WHITE);
-        startButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        startButton.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable btnBg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xFF4F9DFF, 0xFF2563EB});
-        btnBg.setCornerRadius(dp(16));
-        startButton.setBackground(btnBg);
-        startButton.setPadding(dp(18), dp(15), dp(18), dp(15));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(2);
-        startButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onStartStopClicked();
-            }
-        });
-        root.addView(startButton, blp);
-        root.addView(makeUpdateButton(false));
-
-        return scroll;
-    }
-
-    private void updateBitrateUi() {
-        if (bitrateValue != null) {
-            int mbps = BITRATE_MBPS[Math.max(0, Math.min(BITRATE_MBPS.length - 1, bitrateIdx))];
-            bitrateValue.setText(getString(R.string.bitrate_value_format, mbps));
-        }
-        if (bitrateHint != null) {
-            try {
-                String[] hints = getResources().getStringArray(R.array.bitrate_hints);
-                if (bitrateIdx >= 0 && bitrateIdx < hints.length) bitrateHint.setText(hints[bitrateIdx]);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private void saveQualityPrefs() {
-        if (prefs == null) return;
-        int mbps = BITRATE_MBPS[Math.max(0, Math.min(BITRATE_MBPS.length - 1, bitrateIdx))];
-        prefs.edit()
-                .putInt("pref_bitrate_mbps", mbps)
-                .putBoolean("pref_game_mode", gameModeSwitch != null && gameModeSwitch.isChecked())
-                .apply();
-    }
-
-    private void updateAppPickerVisibility() {
-        boolean show = appModeSwitch != null && appModeSwitch.isChecked();
-        if (appPickerLabel != null) appPickerLabel.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (appSpinner != null) appSpinner.setVisibility(show ? View.VISIBLE : View.GONE);
-    }
-
-    private void loadInstalledApps() {
-        appLabels.clear();
-        appPackages.clear();
-        try {
-            PackageManager pm = getPackageManager();
-            Intent main = new Intent(Intent.ACTION_MAIN, null);
-            main.addCategory(Intent.CATEGORY_LAUNCHER);
-            List<ResolveInfo> ris = pm.queryIntentActivities(main, 0);
-            java.util.HashMap<String, String> best = new java.util.HashMap<>();
-            for (ResolveInfo ri : ris) {
-                if (ri.activityInfo == null) continue;
-                String pkg = ri.activityInfo.packageName;
-                if (pkg == null || pkg.equals(getPackageName())) continue;
-                String label = pkg;
-                try {
-                    CharSequence cs = ri.loadLabel(pm);
-                    if (cs != null && cs.toString().trim().length() > 0) label = cs.toString().trim();
-                } catch (Throwable ignored) {
-                }
-                if (!best.containsKey(label)) best.put(label, pkg);
-            }
-            List<String> labels = new ArrayList<>(best.keySet());
-            try {
-                java.util.Collections.sort(labels, java.text.Collator.getInstance());
-            } catch (Throwable ignored) {
-            }
-            for (String l : labels) {
-                appLabels.add(l);
-                appPackages.add(best.get(l));
-            }
-        } catch (Throwable ignored) {
-        }
-        if (appAdapter != null) appAdapter.notifyDataSetChanged();
-    }
-
-    private void refreshAccessibilityUi() {
-        if (a11yStatusView == null) return;
-        boolean on = ControlAccessibilityService.isEnabled(this);
-        a11yStatusView.setText(on ? R.string.a11y_status_on : R.string.a11y_status_off);
-        a11yStatusView.setTextColor(on ? 0xFF6EE7A8 : 0xFFF5B85B);
-    }
-
-    private void openAccessibilitySettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Throwable t) {
-            try {
-                startActivity(new Intent(Settings.ACTION_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private LinearLayout card() {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(16), dp(12), dp(16), dp(12));
-        c.setBackground(rounded(0xFF0D1B2E, 16, 0x1FFFFFFF));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(14);
-        c.setLayoutParams(lp);
-        return c;
-    }
-
-
-    private void setLocalStatus(String text) {
-        localStatus = text;
-        if (statusView != null) statusView.setText(text);
-    }
-
     // ---------------------------------------------------------------------------------------------
-    // Phone: discovery
+    // Discovery
     // ---------------------------------------------------------------------------------------------
     private void startDiscovery() {
         if (discoveryThread != null) return;
@@ -1293,41 +1462,35 @@ public class MainActivity extends Activity {
     private final Runnable discoverRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!resumed || isTv) return;
-            if (!MirrorService.running && !discovering) {
+            if (!resumed) return;
+            if (!discovering) {
                 discovering = true;
+                List<Device> found;
                 try {
-                    List<String[]> found = discoverOnce();
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            discovering = false;
-                        }
-                    });
-                    final List<String[]> results = found;
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            publishDevices(results);
-                        }
-                    });
+                    found = discoverOnce();
                 } catch (Throwable t) {
-                    discovering = false;
+                    found = new ArrayList<>();
                 }
+                final List<Device> results = found;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        discovering = false;
+                        publishDevices(results);
+                    }
+                });
             }
-            if (discoveryHandler != null) discoveryHandler.postDelayed(this, 2200L);
+            Handler h = discoveryHandler;
+            if (h != null) h.postDelayed(this, 2200L);
         }
     };
 
-    private List<String[]> discoverOnce() {
-        List<String[]> results = new ArrayList<>();
+    private List<Device> discoverOnce() {
+        List<Device> results = new ArrayList<>();
         Set<String> seenHosts = new HashSet<>();
         byte[] msg = MirrorProto.DISCOVER_MSG.getBytes(StandardCharsets.UTF_8);
         List<DatagramSocket> sockets = new ArrayList<>();
         try {
-            // One socket per local IPv4 interface (home Wi-Fi wlan0, phone hotspot ap0, ...). Binding
-            // to the interface address forces the broadcast out of that interface even when the
-            // phone's default network is 5G/cellular (5G router mode).
             try {
                 List<NetworkInterface> ifs = Collections.list(NetworkInterface.getNetworkInterfaces());
                 for (NetworkInterface nif : ifs) {
@@ -1357,7 +1520,6 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
             }
             if (sockets.isEmpty()) {
-                // Fallback: plain broadcast socket (no usable per-interface socket).
                 try {
                     DatagramSocket ds = new DatagramSocket();
                     ds.setBroadcast(true);
@@ -1379,13 +1541,26 @@ public class MainActivity extends Activity {
                         if (!reply.startsWith(MirrorProto.HERE_PREFIX)) continue;
                         String rest = reply.substring(MirrorProto.HERE_PREFIX.length());
                         String[] parts = rest.split(" ", 4);
+                        if (parts.length < 4) continue;
                         String host = p.getAddress().getHostAddress();
-                        String name = parts.length >= 4 ? parts[3] : "LeanMirror TV";
-                        if (seenHosts.add(host)) results.add(new String[]{name, host});
+                        if (isLocalHost(host)) continue;
+                        String payload = parts[3];
+                        String name = payload, model = "", type = "";
+                        String[] fields = payload.split("\t", -1);
+                        if (fields.length > 0) name = fields[0].trim();
+                        if (fields.length > 1) model = fields[1].trim();
+                        if (fields.length > 2) type = fields[2].trim();
+                        if (name.isEmpty()) name = model.isEmpty() ? "LeanMirror" : model;
+                        if (seenHosts.add(host)) {
+                            Device d = new Device();
+                            d.name = name;
+                            d.host = host;
+                            d.model = model;
+                            d.type = type;
+                            results.add(d);
+                        }
                     } catch (SocketTimeoutException te) {
-                        // try next interface socket
                     } catch (Throwable t) {
-                        // transient receive error on one interface
                     }
                 }
             }
@@ -1401,63 +1576,77 @@ public class MainActivity extends Activity {
         return results;
     }
 
-    private void publishDevices(List<String[]> results) {
-        if (discoveryNote == null) return;
+    private void publishDevices(List<Device> results) {
         long now = System.currentTimeMillis();
         boolean changed = false;
-        for (String[] r : results) {
-            String name = r[0];
-            String host = r[1];
-            deviceLastSeen.put(host, now);
-            String label = name + "  \u2022  " + host;
-            if (!deviceHosts.containsValue(host)) {
-                deviceHosts.put(label, host);
-                deviceLabels.add(label);
+        for (Device d : results) {
+            Device old = devices.get(d.host);
+            if (old == null) {
+                d.lastSeen = now;
+                devices.put(d.host, d);
                 changed = true;
+            } else {
+                if (!equals(old.name, d.name) || !equals(old.model, d.model) || !equals(old.type, d.type)) {
+                    old.name = d.name;
+                    old.model = d.model;
+                    old.type = d.type;
+                    changed = true;
+                }
+                old.lastSeen = now;
             }
         }
-        // Forget TVs not seen for a while (e.g., the TV moved from home Wi-Fi to the phone hotspot).
-        java.util.Iterator<Map.Entry<String, String>> it = deviceHosts.entrySet().iterator();
+        Iterator<Map.Entry<String, Device>> it = devices.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<String, String> e = it.next();
-            Long seen = deviceLastSeen.get(e.getValue());
-            if (seen == null || now - seen > 9000) {
-                String host = e.getValue();
+            Device d = it.next().getValue();
+            if (now - d.lastSeen > 9000) {
                 it.remove();
-                deviceLabels.remove(e.getKey());
-                deviceLastSeen.remove(host);
-                if (host.equals(selectedHost)) selectedHost = null;
                 changed = true;
             }
         }
-        if (changed) deviceAdapter.notifyDataSetChanged();
-        if (deviceLabels.isEmpty()) {
-            discoveryNote.setText(R.string.discovery_searching_hint);
-        } else {
-            discoveryNote.setText(getString(R.string.discovery_found, deviceLabels.size()));
-            if (selectedHost == null) {
-                String firstHost = deviceHosts.get(deviceLabels.get(0));
-                selectedHost = firstHost;
-                deviceSpinner.setSelection(0);
-                if (ipEdit != null) ipEdit.setText(firstHost);
+        if (changed) rebuildDeviceGrid();
+        updateDeviceListUi();
+    }
+
+    private static boolean equals(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    private boolean isLocalHost(String host) {
+        if (host == null) return false;
+        if (host.equals(localIp)) return true;
+        try {
+            List<NetworkInterface> ifs = Collections.list(NetworkInterface.getNetworkInterfaces());
+            for (NetworkInterface nif : ifs) {
+                if (!nif.isUp()) continue;
+                for (InetAddress a : Collections.list(nif.getInetAddresses())) {
+                    if (a instanceof Inet4Address && host.equals(a.getHostAddress())) return true;
+                }
             }
+        } catch (Throwable ignored) {
         }
+        return false;
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Phone: start / stop flow
+    // Cast flow
     // ---------------------------------------------------------------------------------------------
-    private void onStartStopClicked() {
+    private void setLocalStatus(String text) {
+        localStatus = text;
+        if (statusView != null && !MirrorService.running) statusView.setText(text);
+    }
+
+    private void stopCasting() {
+        if (!MirrorService.running) return;
+        Intent stop = new Intent(this, MirrorService.class).setAction(MirrorService.ACTION_STOP);
+        startService(stop);
+        setLocalStatus(getString(R.string.status_stopping));
+    }
+
+    private void startCastTo(final String host, final String displayName) {
+        if (host == null || host.trim().isEmpty()) return;
+        final String target = host.trim();
         if (MirrorService.running) {
-            Intent stop = new Intent(this, MirrorService.class).setAction(MirrorService.ACTION_STOP);
-            startService(stop);
-            setLocalStatus(getString(R.string.status_stopping));
-            return;
-        }
-        String host = ipEdit != null && ipEdit.getText() != null ? ipEdit.getText().toString().trim() : "";
-        if (host.isEmpty() && selectedHost != null) host = selectedHost;
-        if (host.isEmpty()) {
-            Toast.makeText(this, R.string.toast_pick_tv, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.toast_stop_first, Toast.LENGTH_SHORT).show();
             return;
         }
         boolean appMode = appModeSwitch != null && appModeSwitch.isChecked();
@@ -1465,21 +1654,23 @@ public class MainActivity extends Activity {
             int pos = appSpinner != null ? appSpinner.getSelectedItemPosition() : -1;
             if (pos < 0 || pos >= appPackages.size()) {
                 Toast.makeText(this, R.string.toast_pick_app, Toast.LENGTH_LONG).show();
+                if (!settingsOpen) openSettings();
                 return;
             }
             pendingAppPackage = appPackages.get(pos);
         } else {
             pendingAppPackage = null;
         }
-        pendingHost = host;
+        pendingHost = target;
+        pendingHostName = displayName != null && !displayName.trim().isEmpty()
+                ? displayName.trim() : target;
         int idx = bitrateSeek != null ? bitrateSeek.getProgress() : DEFAULT_BITRATE_INDEX;
         if (idx < 0 || idx >= BITRATE_MBPS.length) idx = DEFAULT_BITRATE_INDEX;
         bitrateIdx = idx;
         pendingBitrateMbps = BITRATE_MBPS[idx];
-        // Movie mode (high latency, synced) unless the user turned on Game mode.
         pendingHighLatency = !(gameModeSwitch != null && gameModeSwitch.isChecked());
         saveQualityPrefs();
-        prefs.edit().putString("last_host", host).apply();
+        prefs.edit().putString("last_host", target).putString("last_host_name", pendingHostName).apply();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingStart = true;
             List<String> req = new ArrayList<>();
@@ -1549,10 +1740,13 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_PROJECTION) return;
         if (resultCode != RESULT_OK || data == null || pendingHost == null) {
+            pendingHost = null;
             setLocalStatus(getString(R.string.status_capture_denied));
             return;
         }
         try {
+            ReceiverService rs = ReceiverService.getInstance();
+            if (rs != null && rs.isStreaming()) rs.disconnectClient();
             Intent svc = new Intent(this, MirrorService.class)
                     .setAction(MirrorService.ACTION_START)
                     .putExtra(MirrorService.EXTRA_RESULT_CODE, resultCode)
@@ -1563,7 +1757,8 @@ public class MainActivity extends Activity {
                     .putExtra(MirrorService.EXTRA_AUDIO, pendingAudio)
                     .putExtra(MirrorService.EXTRA_SCALE_MODE, scaleMode);
             startForegroundService(svc);
-            setLocalStatus(getString(R.string.status_starting_to, pendingHost));
+            setLocalStatus(getString(R.string.status_starting_to,
+                    pendingHostName != null ? pendingHostName : pendingHost));
             Toast.makeText(this, R.string.toast_mirroring_started, Toast.LENGTH_LONG).show();
             if (pendingAppPackage != null) {
                 final String pkg = pendingAppPackage;
@@ -1599,28 +1794,44 @@ public class MainActivity extends Activity {
     private final Runnable statusPoller = new Runnable() {
         @Override
         public void run() {
-            if (!resumed || isTv) return;
+            if (!resumed) return;
             updateRunningUi();
             mainHandler.postDelayed(this, 500L);
         }
     };
 
+    private void setStatusDotColor(int color) {
+        if (statusDot == null) return;
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(color);
+        statusDot.setBackground(dot);
+    }
+
     private void updateRunningUi() {
         boolean running = MirrorService.running;
-        if (startButton != null) {
-            startButton.setText(running ? R.string.stop_button : R.string.start_button);
+        if (statusCard != null) {
+            statusCard.setBackground(running
+                    ? rounded(0xFF0F233A, 16, 0x556FA8FF)
+                    : rounded(COL_CARD, 16, COL_STROKE));
         }
-        if (statusDot != null) {
-            GradientDrawable dot = new GradientDrawable();
-            dot.setShape(GradientDrawable.OVAL);
-            dot.setColor(running ? 0xFF4ADE80 : 0xFF6FA8FF);
-            statusDot.setBackground(dot);
-        }
+        if (stopButton != null) stopButton.setVisibility(running ? View.VISIBLE : View.GONE);
+        setStatusDotColor(running ? 0xFF4ADE80 : 0xFF6FA8FF);
         if (running) {
+            String host = MirrorService.targetHost;
+            String name = prefs.getString("last_host_name", "");
             String st = MirrorService.statusText;
             if (statusView != null) {
-                statusView.setText(st == null || st.isEmpty()
-                        ? getString(R.string.status_mirroring_to, MirrorService.targetHost) : st);
+                if (MirrorService.lastError && st != null && !st.isEmpty()) {
+                    statusView.setText(st);
+                } else if (st != null && !st.isEmpty()
+                        && !st.equals(getString(R.string.status_starting))) {
+                    statusView.setText(st);
+                } else {
+                    String shown = name == null || name.isEmpty() ? host : name;
+                    statusView.setText(getString(st != null && st.equals(getString(R.string.status_starting))
+                            ? R.string.status_mirroring_to : R.string.status_streaming_to, shown));
+                }
             }
         } else {
             String s = MirrorService.statusText;
@@ -1635,177 +1846,93 @@ public class MainActivity extends Activity {
         wasRunning = running;
     }
 
-    // =============================================================================================
-    // TV RECEIVER TAB
-    // =============================================================================================
-    private void buildTvLayout() {
-        wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        receiverName = prefs.getString("receiver_name", "H96 Max TV");
-        scaleMode = prefs.getInt("mirror_scale_v3", SCALE_FILL);
-        if (scaleMode < 0 || scaleMode > 2) scaleMode = SCALE_FILL;
-        localIp = findLocalIp();
-
-        rootFrame = new TvRootLayout(this);
-        rootFrame.setBackgroundColor(Color.BLACK);
-
-        // ---- Receber tab: GL video surface + waiting overlay + toast ----
-        tvPane = new FrameLayout(this);
-        tvPane.setBackgroundColor(Color.BLACK);
-        tvPane.setClipChildren(true);
-        tvPane.setFocusable(true);
-        tvPane.setFocusableInTouchMode(true);
-
-        surfaceView = new SurfaceView(this);
-        FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
-        surfaceView.setLayoutParams(svLp);
-        surfaceView.getHolder().setFormat(PixelFormat.OPAQUE);
-        surfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override
-            public void surfaceCreated(SurfaceHolder holder) {
-                // surfaceChanged() follows immediately with the real size.
-            }
-
-            @Override
-            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                viewW = width;
-                viewH = height;
-                outputSurface = holder.getSurface();
-                outputW = width;
-                outputH = height;
-                attachOutputSurface();
-            }
-
-            @Override
-            public void surfaceDestroyed(SurfaceHolder holder) {
-                outputSurface = null;
-                ReceiverService rs = ReceiverService.getInstance();
-                if (rs != null) rs.setOutputSurface(null, 0, 0);
-            }
-        });
-        tvPane.addView(surfaceView);
-
-        overlay = new MirrorOverlayView(this);
-        tvPane.addView(overlay, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        toastView = new TextView(this);
-        toastView.setTextColor(Color.WHITE);
-        toastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        toastView.setTypeface(Typeface.DEFAULT_BOLD);
-        toastView.setPadding(42, 18, 42, 18);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF212294A);
-        bg.setCornerRadius(48f);
-        bg.setStroke(2, 0x44FFFFFF);
-        toastView.setBackground(bg);
-        toastView.setVisibility(View.GONE);
-        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        tl.bottomMargin = 54;
-        tvPane.addView(toastView, tl);
-        rootFrame.addView(tvPane, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // ---- Transmitir tab on the TV: all receiver options (screen scaling) ----
-        tvCastPane = buildTvCastPane();
-        tvCastPane.setVisibility(View.GONE);
-        rootFrame.addView(tvCastPane, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // ---- floating tab chips (top center; hidden while casting) ----
-        for (TextView t : new TextView[]{tabTv, tabPhone}) {
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            t.setPadding(dp(16), dp(7), dp(16), dp(7));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.leftMargin = dp(4);
-            lp.rightMargin = dp(4);
-            t.setLayoutParams(lp);
+    private void updateBitrateUi() {
+        if (bitrateValue != null) {
+            int mbps = BITRATE_MBPS[Math.max(0, Math.min(BITRATE_MBPS.length - 1, bitrateIdx))];
+            bitrateValue.setText(getString(R.string.bitrate_value_format, mbps));
         }
-        FrameLayout.LayoutParams tabsLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        tabsLp.topMargin = dp(10);
-        rootFrame.addView(tabsRow, tabsLp);
-
-        setContentView(rootFrame);
-        refreshOverlay();
-        updateScaleChipStyles();
+        if (bitrateHint != null) {
+            try {
+                String[] hints = getResources().getStringArray(R.array.bitrate_hints);
+                if (bitrateIdx >= 0 && bitrateIdx < hints.length) bitrateHint.setText(hints[bitrateIdx]);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
-    /** Transmitir tab on the TV: screen scaling options + how receiving works. */
-    private View buildTvCastPane() {
-        ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(0xFF061222);
-        sv.setFillViewport(true);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(120), dp(62), dp(120), dp(40));
-        sv.addView(root, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView title = new TextView(this);
-        title.setText(R.string.tab_phone);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText(R.string.tv_cast_sub);
-        sub.setTextColor(0xFF9FB6D2);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        sub.setPadding(0, dp(4), 0, 0);
-        root.addView(sub);
-
-        root.addView(microLabel(R.string.scale_section));
-        LinearLayout card = card();
-        card.setPadding(dp(18), dp(16), dp(18), dp(16));
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        tvScaleChips = new TextView[3];
-        int[] labels = {R.string.scale_fill, R.string.scale_fit, R.string.scale_stretch};
-        for (int i = 0; i < 3; i++) {
-            TextView chip = makeScaleChip(getString(labels[i]), i);
-            tvScaleChips[i] = chip;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(10);
-            row.addView(chip, lp);
-        }
-        card.addView(row);
-        TextView hint = new TextView(this);
-        hint.setText(R.string.scale_hint);
-        hint.setTextColor(0xFF9FB6D2);
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        hint.setLineSpacing(0, 1.2f);
-        hint.setPadding(0, dp(12), 0, 0);
-        card.addView(hint);
-        root.addView(card);
-
-        LinearLayout info = card();
-        info.setPadding(dp(18), dp(14), dp(18), dp(14));
-        TextView it = new TextView(this);
-        it.setText(R.string.tv_cast_info_title);
-        it.setTextColor(0xFFEAF1FA);
-        it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        it.setTypeface(Typeface.DEFAULT_BOLD);
-        info.addView(it);
-        TextView ib = new TextView(this);
-        ib.setText(R.string.tv_cast_info_body);
-        ib.setTextColor(0xFF9FB6D2);
-        ib.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        ib.setLineSpacing(0, 1.2f);
-        ib.setPadding(0, dp(4), 0, 0);
-        info.addView(ib);
-        root.addView(info);
-        root.addView(makeUpdateButton(true));
-        return sv;
+    private void saveQualityPrefs() {
+        if (prefs == null) return;
+        int mbps = BITRATE_MBPS[Math.max(0, Math.min(BITRATE_MBPS.length - 1, bitrateIdx))];
+        prefs.edit()
+                .putInt("pref_bitrate_mbps", mbps)
+                .putBoolean("pref_game_mode", gameModeSwitch != null && gameModeSwitch.isChecked())
+                .apply();
     }
 
-    /** Attaches the visible SurfaceView to the always-on receiver engine when both exist. */
+    private void updateAppPickerVisibility() {
+        boolean show = appModeSwitch != null && appModeSwitch.isChecked();
+        if (appSpinner != null) appSpinner.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void loadInstalledApps() {
+        appLabels.clear();
+        appPackages.clear();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN, null);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> ris = pm.queryIntentActivities(main, 0);
+            HashMap<String, String> best = new HashMap<>();
+            for (ResolveInfo ri : ris) {
+                if (ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (pkg == null || pkg.equals(getPackageName())) continue;
+                String label = pkg;
+                try {
+                    CharSequence cs = ri.loadLabel(pm);
+                    if (cs != null && cs.toString().trim().length() > 0) label = cs.toString().trim();
+                } catch (Throwable ignored) {
+                }
+                if (!best.containsKey(label)) best.put(label, pkg);
+            }
+            List<String> labels = new ArrayList<>(best.keySet());
+            try {
+                Collections.sort(labels, java.text.Collator.getInstance());
+            } catch (Throwable ignored) {
+            }
+            for (String l : labels) {
+                appLabels.add(l);
+                appPackages.add(best.get(l));
+            }
+        } catch (Throwable ignored) {
+        }
+        if (appAdapter != null) appAdapter.notifyDataSetChanged();
+    }
+
+    private void refreshAccessibilityUi() {
+        if (a11yStatusView == null) return;
+        boolean on = ControlAccessibilityService.isEnabled(this);
+        a11yStatusView.setText(on ? R.string.a11y_status_on : R.string.a11y_status_off);
+        a11yStatusView.setTextColor(on ? 0xFF6EE7A8 : 0xFFF5B85B);
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Receiver integration
+    // ---------------------------------------------------------------------------------------------
     private void attachOutputSurface() {
         ReceiverService rs = ReceiverService.getInstance();
         if (rs != null && outputSurface != null && outputSurface.isValid()) {
@@ -1813,7 +1940,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Pulls the current receiver state from ReceiverService into this Activity's UI. */
     private void syncReceiverState() {
         ReceiverService rs = ReceiverService.getInstance();
         if (rs == null) return;
@@ -1823,17 +1949,18 @@ public class MainActivity extends Activity {
         videoH = rs.getVideoH();
         applyReceiverScale(rs.getScaleMode(), rs.getScaleX(), rs.getScaleY());
         boolean st = rs.isStreaming();
-        if (overlay != null) {
-            overlay.setStreaming(st);
-            overlay.setVisibility(st ? View.GONE : View.VISIBLE);
-        }
-        if (streaming != st) {
-            onMirrorState(st, st ? "Connected" : "idle");
-        } else {
-            if (tabsRow != null) tabsRow.setVisibility(st ? View.GONE : View.VISIBLE);
-            refreshOverlay();
-        }
+        if (st != streaming) onMirrorState(st, st ? "Connected" : "idle");
+        else updateReceiverUi(st);
         attachOutputSurface();
+    }
+
+    private void updateReceiverUi(boolean st) {
+        if (homePane != null) homePane.setVisibility(st || settingsOpen ? View.GONE : View.VISIBLE);
+        if (tvPane != null) tvPane.setVisibility(st ? View.VISIBLE : View.GONE);
+        if (settingsPane != null) {
+            settingsPane.setVisibility(!st && settingsOpen ? View.VISIBLE : View.GONE);
+        }
+        if (st && tvPane != null) tvPane.requestFocus();
     }
 
     private void applyReceiverScale(int mode, float sx, float sy) {
@@ -1843,7 +1970,7 @@ public class MainActivity extends Activity {
         updateScaleChipStyles();
     }
 
-    private final ReceiverService.UiListener tvUiListener = new ReceiverService.UiListener() {
+    private final ReceiverService.UiListener receiverUiListener = new ReceiverService.UiListener() {
         @Override
         public void onReceiverState(boolean nowStreaming, String message) {
             onMirrorState(nowStreaming, message);
@@ -1863,17 +1990,15 @@ public class MainActivity extends Activity {
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
-            if (!resumed || !isTv) return;
+            if (!resumed) return;
             ReceiverService cur = ReceiverService.getInstance();
             if (cur != null && cur != boundReceiver) {
-                syncReceiverState(); // service (re)started after the Activity: attach now
+                syncReceiverState();
             }
-            if (!streaming) {
-                String ip = findLocalIp();
-                if ((ip == null) != (localIp == null) || (ip != null && !ip.equals(localIp))) {
-                    localIp = ip;
-                    refreshOverlay();
-                }
+            String ip = findLocalIp();
+            if ((ip == null) != (localIp == null) || (ip != null && !ip.equals(localIp))) {
+                localIp = ip;
+                updateLocalDeviceLabels();
             }
             mainHandler.postDelayed(this, 1000L);
         }
@@ -1883,7 +2008,7 @@ public class MainActivity extends Activity {
         @Override
         public void onReceive(Context context, Intent intent) {
             localIp = findLocalIp();
-            refreshOverlay();
+            updateLocalDeviceLabels();
         }
     };
 
@@ -1917,40 +2042,45 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void refreshOverlay() {
-        if (overlay == null || streaming) return;
-        overlay.setReceiverName(receiverName);
-        overlay.setInfo(localIp);
-    }
-
     // ---- receiver events (main thread, forwarded by ReceiverService.UiListener) ----
     public void onMirrorState(boolean nowStreaming, String message) {
+        boolean was = streaming;
         streaming = nowStreaming;
-        if (overlay != null) {
-            overlay.setStreaming(nowStreaming);
-            overlay.setVisibility(nowStreaming ? View.GONE : View.VISIBLE);
-        }
-        if (isTv) {
-            if (nowStreaming) {
-                // Both sides start each session with the cursor at the screen center.
-                cursorU = 0.5f;
-                cursorV = 0.5f;
-                lastHoverHandledTime = -1L;
-                lastClickHandledTime = -1L;
+        if (nowStreaming) {
+            // A device receives from another host, so stop any outgoing session on this device.
+            if (MirrorService.running) {
+                try {
+                    startService(new Intent(this, MirrorService.class).setAction(MirrorService.ACTION_STOP));
+                } catch (Throwable ignored) {
+                }
             }
+            if (settingsOpen) {
+                settingsOpen = false;
+                hideKeyboard();
+            }
+            cursorU = 0.5f;
+            cursorV = 0.5f;
+            lastHoverHandledTime = -1L;
+            lastClickHandledTime = -1L;
             mouseButtonDown = false;
             mouseDragging = false;
             okHeld = false;
             okDragging = false;
-            if (tabsRow != null) tabsRow.setVisibility(nowStreaming ? View.GONE : View.VISIBLE);
-            if (nowStreaming) {
-                rotateHintShown = false;
-                if (currentTab == TAB_TV && tvPane != null) tvPane.requestFocus();
-                showToast(getString(R.string.mirror_connected_hint, scaleName(scaleMode)), 4200);
-            } else {
-                if (currentTab == TAB_TV && tvPane != null) tvPane.requestFocus();
-                refreshOverlay();
+            rotateHintShown = false;
+            updateReceiverUi(true);
+            showToast(getString(R.string.mirror_connected_hint, scaleName(scaleMode)), 4200);
+        } else {
+            updateReceiverUi(false);
+            if (was) {
+                updateRunningUi();
+                refreshAccessibilityUi();
                 maybeAutoCheckUpdates();
+                mainHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        focusDefault();
+                    }
+                }, 150L);
             }
         }
     }
@@ -1971,16 +2101,25 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String scaleName(int mode) {
-        switch (mode) {
-            case SCALE_FIT:
-                return getString(R.string.scale_fit);
-            case SCALE_STRETCH:
-                return getString(R.string.scale_stretch);
-            case SCALE_FILL:
-            default:
-                return getString(R.string.scale_fill);
+    // ---------------------------------------------------------------------------------------------
+    // Back handling (gear/settings first, then receiver forwarding/disconnect, then exit)
+    // ---------------------------------------------------------------------------------------------
+    @Override
+    public void onBackPressed() {
+        if (settingsOpen) {
+            closeSettings();
+            return;
         }
+        if (streaming) {
+            if (isTv && server != null) {
+                server.sendControlBack();
+            } else {
+                ReceiverService rs = ReceiverService.getInstance();
+                if (rs != null) rs.disconnectClient();
+            }
+            return;
+        }
+        super.onBackPressed();
     }
 
     private void showToast(String text, long durationMs) {
@@ -2057,10 +2196,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isTabFocused() {
-        View f = getCurrentFocus();
-        return f == tabTv || f == tabPhone;
-    }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
@@ -2096,6 +2231,7 @@ public class MainActivity extends Activity {
     }
 
     /** Air-mouse / mouse pointer while casting: the pointer position drives the phone cursor. */
+
     private boolean handleTvPointerMotion(MotionEvent ev) {
         if (!isTv || !streaming || server == null) return false;
         if ((ev.getSource() & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE) return false;
@@ -2397,82 +2533,6 @@ public class MainActivity extends Activity {
             if (handleTvPointerClick(ev)) return true;
             return super.dispatchTouchEvent(ev);
         }
-    }
-
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (!isTv) return super.onKeyDown(keyCode, event);
-        if (keyCode == KeyEvent.KEYCODE_HOME || keyCode == KeyEvent.KEYCODE_POWER) {
-            // Never swallow system keys: HOME must always reach Android so it launches LeanHome.
-            return super.onKeyDown(keyCode, event);
-        }
-        if (streaming) return super.onKeyDown(keyCode, event); // casting keys handled in dispatchKeyEvent
-        if (isTabFocused()) return super.onKeyDown(keyCode, event);
-
-        if (currentTab == TAB_PHONE) {
-            // Transmitir tab: focus lives on the scaling chips; native focus navigation handles keys.
-            if (isScaleChipFocused()) return super.onKeyDown(keyCode, event);
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                focusActiveContent();
-                return true;
-            }
-            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                if (tabPhone != null) tabPhone.requestFocus();
-                return true;
-            }
-            return super.onKeyDown(keyCode, event);
-        }
-
-        // Receber tab, idle (waiting for the phone). Options live in the Transmitir tab.
-        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            if (tabsRow != null && tabsRow.getVisibility() == View.VISIBLE && tabTv != null) tabTv.requestFocus();
-            return true;
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
-    }
-
-    @Override
-    public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (!isTv) return super.onKeyUp(keyCode, event);
-        if (keyCode == KeyEvent.KEYCODE_HOME || keyCode == KeyEvent.KEYCODE_POWER) {
-            return super.onKeyUp(keyCode, event);
-        }
-        if (isTabFocused()) return super.onKeyUp(keyCode, event);
-        if (currentTab == TAB_PHONE) {
-            if (isOkKey(keyCode) || keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                    || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) return true;
-            return super.onKeyUp(keyCode, event);
-        }
-        if (streaming) return true;
-        if (isOkKey(keyCode) || keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_DPAD_UP
-                || keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) return true;
-        return super.onKeyUp(keyCode, event);
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (!isTv) {
-            super.onBackPressed();
-            return;
-        }
-        if (isTabFocused() && currentTab == TAB_PHONE) {
-            selectTab(TAB_TV, true);
-            return;
-        }
-        if (currentTab == TAB_PHONE) {
-            selectTab(TAB_TV, true);
-            return;
-        }
-        if (streaming && server != null) {
-            server.sendControlBack();
-            return;
-        }
-        super.onBackPressed();
     }
 
     // ---------------------------------------------------------------------------------------------

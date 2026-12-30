@@ -25,12 +25,13 @@ import com.leanhome.mirror.tv.MirrorGlRenderer;
 import com.leanhome.mirror.tv.MirrorServer;
 
 /**
- * Always-on TV receiver. Runs in the background as a foreground service (started at boot and
- * whenever the app is opened on the TV) so the TV is always discoverable and ready to receive:
- * discovery responder, HTTP download server, network acceptors and the GL/decoder engine live here.
+ * Always-on receiver. Runs in the background as a foreground service on every device (started at
+ * boot and whenever the app is opened) so every LeanMirror host is discoverable and ready to
+ * receive: discovery responder, HTTP download server, network acceptors and the GL/decoder engine
+ * live here.
  *
- * When a phone connects, the receiver engine starts immediately (headless) and the mirror
- * Activity is brought to the front automatically to show the stream and take remote input.
+ * When another device connects, the receiver engine starts immediately (headless) and the
+ * mirror Activity is brought to the front automatically to show the stream and take input.
  */
 public final class ReceiverService extends Service {
     private static final String CHANNEL_ID = "leanmirror_receiver";
@@ -73,14 +74,31 @@ public final class ReceiverService extends Service {
         uiListener = l;
     }
 
-    /** Starts (or leaves running) the always-on receiver. TV devices only; no-op on phones. */
+    /** Starts (or leaves running) the always-on receiver on every device. */
     public static void ensureStarted(Context ctx) {
         try {
-            if (ctx == null || !isTvDevice(ctx)) return;
+            if (ctx == null) return;
             Intent i = new Intent(ctx, ReceiverService.class);
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
             else ctx.startService(i);
         } catch (Throwable t) {
+        }
+    }
+
+    /** Form-factor hint advertised to peers: tv, desktop, tablet, phone or device. */
+    public static String deviceType(Context ctx) {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                    || pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)) return "tv";
+            Configuration cfg = ctx.getResources().getConfiguration();
+            int uiMode = cfg.uiMode & Configuration.UI_MODE_TYPE_MASK;
+            if (uiMode == Configuration.UI_MODE_TYPE_TELEVISION) return "tv";
+            if (uiMode == Configuration.UI_MODE_TYPE_DESK) return "desktop";
+            if (cfg.smallestScreenWidthDp >= 600) return "tablet";
+            return "phone";
+        } catch (Throwable t) {
+            return "device";
         }
     }
 

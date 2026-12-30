@@ -3,6 +3,7 @@ package com.leanhome.mirror.tv;
 import com.leanhome.mirror.MirrorProto;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Surface;
@@ -194,6 +195,11 @@ public final class MirrorServer {
         discoveryThread.start();
     }
 
+    private static String sanitize(String value) {
+        if (value == null) return "";
+        return value.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim();
+    }
+
     private void discoveryLoop() {
         byte[] buf = new byte[512];
         try {
@@ -208,9 +214,14 @@ public final class MirrorServer {
                 String msg = new String(p.getData(), p.getOffset(), p.getLength(), StandardCharsets.UTF_8).trim();
                 if (!msg.startsWith("LEANMIRROR/1 DISCOVER")) continue;
                 String name = ctx.getSharedPreferences("leanmirror", Context.MODE_PRIVATE)
-                        .getString("receiver_name", "H96 Max TV");
+                        .getString("receiver_name", "");
+                if (name == null || name.trim().isEmpty()) name = Build.MODEL;
+                if (name == null || name.trim().isEmpty()) name = "LeanMirror";
+                String model = Build.MODEL == null ? "" : Build.MODEL;
+                String type = com.leanhome.mirror.ReceiverService.deviceType(ctx);
                 String reply = MirrorProto.HERE_PREFIX + MirrorProto.VIDEO_PORT + " " + MirrorProto.AUDIO_PORT + " "
-                        + MirrorProto.HTTP_PORT + " " + name + "\n";
+                        + MirrorProto.HTTP_PORT + " " + sanitize(name) + "\t" + sanitize(model)
+                        + "\t" + sanitize(type) + "\n";
                 byte[] out = reply.getBytes(StandardCharsets.UTF_8);
                 try {
                     ds.send(new DatagramPacket(out, out.length, p.getAddress(), p.getPort()));
