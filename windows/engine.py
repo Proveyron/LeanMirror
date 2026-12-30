@@ -341,61 +341,98 @@ class VideoSender:
             except Exception:
                 pass
 
+    def _candidates(self):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg nao encontrado no PATH")
+        bitrate = max(1, int(self.bitrate))
+        bufsize = max(1, bitrate // 2)
+        vf_base = ("scale=%d:%d:force_original_aspect_ratio=decrease,"
+                   "pad=%d:%d:(ow-iw)/2:(oh-ih)/2") % (
+            self.WIDTH, self.HEIGHT, self.WIDTH, self.HEIGHT)
+        common_tail = ["-g", "60", "-b:v", "%dM" % bitrate, "-maxrate", "%dM" % bitrate,
+                       "-bufsize", "%dM" % bufsize]
+        dd = "ddagrab=output_idx=0:framerate=60,hwdownload,format=bgra,%s" % vf_base
+        return [
+            # 1) Desktop Duplication (GPU) + Intel Quick Sync hardware H.264.
+            ("ddagrab+qsv", [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-init_hw_device", "d3d11va=dx",
+                "-filter_complex", dd + ",format=nv12",
+                "-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "baseline",
+                "-async_depth", "1"] + common_tail +
+                ["-bsf:v", "h264_metadata=aud=insert", "-flush_packets", "1", "-f", "h264", "pipe:1"]),
+            # 2) Desktop Duplication (GPU) + libx264 software encode.
+            ("ddagrab+x264", [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-init_hw_device", "d3d11va=dx",
+                "-filter_complex", dd + ",format=yuv420p",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-profile:v", "baseline", "-keyint_min", "60", "-sc_threshold", "0"] + common_tail +
+                ["-x264-params", "nal-hrd=vbr:force-cfr=1:aud=1",
+                 "-flush_packets", "1", "-f", "h264", "pipe:1"]),
+            # 3) GDI capture fallback for systems without Desktop Duplication.
+            ("gdigrab+x264", [
+                ffmpeg, "-hide_banner", "-loglevel", "error",
+                "-f", "gdigrab", "-framerate", "60", "-i", "desktop",
+                "-vf", vf_base + ",format=yuv420p",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-profile:v", "baseline", "-keyint_min", "60", "-sc_threshold", "0"] + common_tail +
+                ["-x264-params", "nal-hrd=vbr:force-cfr=1:aud=1",
+                 "-flush_packets", "1", "-f", "h264", "pipe:1"]),
+        ]
+
     def _run(self):
         try:
-            ffmpeg = shutil.which("ffmpeg")
-            if not ffmpeg:
-                raise RuntimeError("FFmpeg nao encontrado no PATH")
             self.sock = socket.create_connection((self.host, P.VIDEO_PORT), timeout=5)
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
             flags = P.VIDEO_FLAG_SET_SCALE | 0
             self.sock.sendall(P.VIDEO_MAGIC + bytes([1, 1]) +
                               struct.pack(">HII", flags, self.WIDTH, self.HEIGHT))
-            bitrate = max(1, int(self.bitrate))
-            bufsize = max(1, bitrate // 2)
-            vf = ("scale=%d:%d:force_original_aspect_ratio=decrease,"
-                  "pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p") % (
-                self.WIDTH, self.HEIGHT, self.WIDTH, self.HEIGHT)
-            cmd = [
-                ffmpeg, "-hide_banner", "-loglevel", "error",
-                "-f", "gdigrab", "-framerate", "60", "-i", "desktop",
-                "-vf", vf,
-                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                "-profile:v", "baseline", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-                "-b:v", "%dM" % bitrate, "-maxrate", "%dM" % bitrate, "-bufsize", "%dM" % bufsize,
-                "-x264-params", "nal-hrd=vbr:force-cfr=1:aud=1",
-                "-flush_packets", "1", "-f", "h264", "pipe:1",
-            ]
-            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         stdin=subprocess.DEVNULL, bufsize=0,
-                                         creationflags=CREATE_NO_WINDOW)
-            threading.Thread(target=self._drain_stderr, daemon=True).start()
-            threading.Thread(target=self._read_ffmpeg, daemon=True).start()
-            self._send_loop()
+            last_err = None
+            for name, cmd in self._candidates():
+                if not self.running:
+                    return
+                q = queue.Queue(maxsize=240)
+                self.q = q
+                self.config = b""
+                self.ff_log.clear()
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        stdin=subprocess.DEVNULL, bufsize=0,
+                                        creationflags=CREATE_NO_WINDOW)
+                self.proc = proc
+                threading.Thread(target=self._drain_stderr, args=(proc,), daemon=True).start()
+                threading.Thread(target=self._read_ffmpeg, args=(proc, q), daemon=True).start()
+                ran = self._send_loop(proc, q)
+                if ran:
+                    return
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                last_err = "%s: %s" % (name, self.ff_log[-1] if self.ff_log else "sem video")
+                self.proc = None
+            raise RuntimeError(last_err or "captura de tela falhou")
         except Exception as e:
             self._err("video: %s" % e)
 
-    def _drain_stderr(self):
-        p = self.proc
-        if p is None or p.stderr is None:
+    def _drain_stderr(self, proc):
+        if proc is None or proc.stderr is None:
             return
         try:
-            for line in iter(p.stderr.readline, b""):
+            for line in iter(proc.stderr.readline, b""):
                 if not line:
                     break
                 self.ff_log.append(line.decode("utf-8", "replace").strip())
         except Exception:
             pass
 
-    def _read_ffmpeg(self):
+    def _read_ffmpeg(self, proc, q):
         parser = P.AuParser()
-        p = self.proc
-        if p is None or p.stdout is None:
+        if proc is None or proc.stdout is None:
             return
         try:
-            while self.running:
-                chunk = p.stdout.read(64 * 1024)
+            while True:
+                chunk = proc.stdout.read(64 * 1024)
                 if not chunk:
                     break
                 for au in parser.feed(chunk):
@@ -410,29 +447,29 @@ class VideoSender:
                         continue
                     key = any(typ == 5 for typ, _ in nals)
                     try:
-                        self.q.put_nowait((payload, key, time.time_ns() // 1000))
+                        q.put_nowait((payload, key, time.time_ns() // 1000))
                     except queue.Full:
                         try:
-                            self.q.get_nowait()
+                            q.get_nowait()
                         except Exception:
                             pass
                         try:
-                            self.q.put_nowait((payload, key, time.time_ns() // 1000))
+                            q.put_nowait((payload, key, time.time_ns() // 1000))
                         except Exception:
                             pass
         except Exception:
             pass
 
-    def _send_loop(self):
+    def _send_loop(self, proc, q):
         cfg_sent = False
+        sent_any = False
         low_flag = P.FLAG_LOW_LATENCY if self.low_latency else 0
         while self.running:
             try:
-                payload, key, pts = self.q.get(timeout=0.2)
+                payload, key, pts = q.get(timeout=0.2)
             except queue.Empty:
-                if self.proc is not None and self.proc.poll() is not None:
-                    self._err("ffmpeg encerrou: %s" % (self.ff_log[-1] if self.ff_log else "erro"))
-                    break
+                if proc.poll() is not None:
+                    return sent_any
                 continue
             if not cfg_sent and self.config:
                 flags = P.FLAG_CODEC_CONFIG | low_flag
@@ -445,7 +482,9 @@ class VideoSender:
                 self.sock.sendall(hdr + payload)
             except Exception as e:
                 self._err("video envio: %s" % e)
-                break
+                return True
+            sent_any = True
+        return True
 
 
 # =============================================================================================
