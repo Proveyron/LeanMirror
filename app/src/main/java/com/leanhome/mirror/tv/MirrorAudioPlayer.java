@@ -36,7 +36,7 @@ public final class MirrorAudioPlayer {
     // Game keeps the buffer close to the HAL minimum (lower A/V sync latency); movie uses a
     // deeper buffer to absorb TV CPU/network hiccups for maximum stability at 30 Mbps.
     private static final int GAME_AUDIO_BUFFER_MS = 100;
-    private static final int MOVIE_AUDIO_BUFFER_MS = 150;
+    private static final int MOVIE_AUDIO_BUFFER_MS = 200;
     private static final int DESIRED_PREBUFFER_MS = 30;
     /** Burst absorption cap for the app-side queue (no drops below this). */
     private static final int MAX_QUEUED_MS = 300;
