@@ -8,7 +8,7 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente em todos os dispositivos, conectados à mesma rede Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.1.0-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
+1. Baixe **`LeanMirror-3.1.0-universal.apk`** pelo [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
 2. Instale o **mesmo APK** em cada dispositivo que for participar (TV, celular, tablet ou PC Android) e abra o LeanMirror uma vez. O receptor fica ativo em segundo plano, inicia na inicialização do sistema e após atualizações — não é preciso deixar o app aberto para receber.
 3. Na página principal de qualquer aparelho, os dispositivos online aparecem como cartões com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele.
 4. Aceite o pedido de captura de tela + áudio do Android. O dispositivo que recebe abre a transmissão em tela cheia automaticamente.
@@ -56,7 +56,11 @@ O áudio é capturado com o `MediaProjection` + **AudioPlaybackCapture** padrão
 
 ## Atualizações no app (OTA)
 
-LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` apenas nas releases marcadas com `leanmirror-v<versionCode>` — o mesmo contrato usado pelos outros apps do hub.
+Enquanto a conta do GitHub estiver indisponível, o LeanMirror usa o Android Hub na Vercel como fonte principal de OTA:
+
+- Manifesto: **`https://proveyron.vercel.app/ota/leanmirror/update.json`**
+- APK: **`https://proveyron.vercel.app/downloads/<apk>`**
+- Se a Vercel não responder, o app ainda tenta o fallback pelas releases `leanmirror-v<versionCode>` em `Proveyron/universal-eq-releases`.
 
 - Verificação silenciosa na abertura (ignorada durante a transmissão), além do botão **Procurar atualizações** em **engrenagem → Atualizações**.
 - Cada versão publica `LeanMirror-<versionName>-universal.apk` e `update.json` (`package`, `versionCode`, `versionName`, `apk`, `sha256`, `notes`).
@@ -96,7 +100,7 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 | `VideoEncoder.java` + `GlPacer.java` | Codificador H.264, marcapasso persistente de 60 fps, fila assíncrona, recorte/reconexão do VirtualDisplay fixo |
 | `AudioCapture.java` | MediaProjection AudioPlaybackCapture + protetor de mudo do dispositivo que envia (sem helper/ADB) |
 | `ControlAccessibilityService.java` | Controle remoto opcional via acessibilidade → injeção de toque, ações globais e texto |
-| `OtaUpdater.java` + `UpdateInstallReceiver.java` | OTA via GitHub Releases: tags, manifesto, verificação SHA-256/pacote/versão/assinatura, PackageInstaller |
+| `OtaUpdater.java` + `UpdateInstallReceiver.java` | OTA com fonte principal na Vercel (`/ota/leanmirror/update.json` + `/downloads/`), fallback GitHub Releases; verificação SHA-256/pacote/versão/assinatura e PackageInstaller |
 | `CastTileService.java` + `QuickCastActivity.java` | Bloco Configurações rápidas para iniciar/parar a transmissão sem abrir o app |
 | `tv/MirrorGlRenderer.java` | Renderizador EGL/GLES com corte/ajuste/alongamento na GPU |
 | `tv/MirrorVideoRenderer.java` | Decodificador, agendador de relógio de áudio, filas de alta/baixa latência e ressincronização por keyframe |
