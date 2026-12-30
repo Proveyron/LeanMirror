@@ -57,6 +57,7 @@ public final class GlPacer {
 
     private final int srcWidth;
     private final int srcHeight;
+    private final int maxFps;
     private final Listener listener;
 
     private final Object lock = new Object();
@@ -109,8 +110,14 @@ public final class GlPacer {
     private float cropX = 0f, cropY = 0f, cropW = 1f, cropH = 1f;
 
     public GlPacer(int srcWidth, int srcHeight, Listener listener) {
+        this(srcWidth, srcHeight, 60, listener);
+    }
+
+    /** maxFps: encoder ceiling (60 on phones, 30 on devices whose encoder cannot do 1080p60). */
+    public GlPacer(int srcWidth, int srcHeight, int maxFps, Listener listener) {
         this.srcWidth = srcWidth;
         this.srcHeight = srcHeight;
+        this.maxFps = Math.max(15, Math.min(60, maxFps));
         this.listener = listener;
     }
 
@@ -211,10 +218,11 @@ public final class GlPacer {
             ready = true;
             readyLatch.countDown();
             // Low-latency pacing: draw every incoming frame immediately (no deadline scheduling
-            // delay). Only frames arriving faster than ~83 fps (e.g. 120 Hz UI animations on a
-            // 120 Hz panel) are skipped so the 60 fps-class TV decoder is never overwhelmed; 60 fps
-            // content (16.7 ms spacing) passes every frame with zero added wait.
-            final long minDrawGapNs = 12_000_000L; // ~83 fps ceiling
+            // delay). Frames arriving faster than the encoder ceiling (e.g. 120 Hz UI animations,
+            // or 60 Hz on a 30 fps encoder like the Amlogic 1080p encoder) are skipped so the
+            // encoder and receiver are never overwhelmed; frames at the ceiling pass untouched.
+            final long minDrawGapNs = maxFps >= 60 ? 12_000_000L
+                    : (long) ((1_000_000_000.0 / maxFps) * 0.90);
             long lastDrawNs = 0;
             while (running) {
                 BindRequest cmd = null;

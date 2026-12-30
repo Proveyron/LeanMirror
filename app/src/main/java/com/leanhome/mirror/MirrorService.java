@@ -169,6 +169,7 @@ public final class MirrorService extends Service {
         InetAddress localAddr = null;
         InetAddress targetAddr = null;
         int audioSessionId = 0;
+        boolean audioUsable = audioEnabled && AudioCapture.isSupported();
         try {
             if (stopRequested) return;
             keepScreenAwake();
@@ -212,7 +213,7 @@ public final class MirrorService extends Service {
             // Game (low-latency): large kernel send buffer so key-frame bursts are queued without
             // blocking the writer thread on the socket; movie keeps an even larger window.
             videoSocket.setSendBufferSize(highLatency ? 512 * 1024 : 256 * 1024);
-            if (audioEnabled) {
+            if (audioUsable) {
                 audioSocket = new Socket();
                 if (localAddr != null) audioSocket.bind(new InetSocketAddress(localAddr, 0));
                 audioSocket.connect(new InetSocketAddress(targetAddr, MirrorProto.AUDIO_PORT), 6000);
@@ -297,7 +298,15 @@ public final class MirrorService extends Service {
 
                     @Override
                     public void onAudioError(final String message) {
-                        reportError(getString(R.string.err_audio_stopped, String.valueOf(message)));
+                        // Audio is optional: never abort a video session because the sender
+                        // cannot capture/encode audio (e.g. Android 9 TV boxes). Drop only the
+                        // audio socket so the receiver ends its audio player cleanly.
+                        statusText = getString(R.string.toast_audio_denied);
+                        updateNotification(statusText);
+                        closeQuietly(audioOut);
+                        closeQuietly(audioSocket);
+                        audioOut = null;
+                        audioSocket = null;
                     }
                 });
                 audioCapture.start();

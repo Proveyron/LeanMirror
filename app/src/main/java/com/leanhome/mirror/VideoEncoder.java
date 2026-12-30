@@ -116,6 +116,7 @@ public final class VideoEncoder {
 
     private int rotation = -1;
     private int encW, encH, encDpi;   // encoder input surface size + scaled density
+    private volatile int encoderFps = 60; // 60 on capable encoders, 30 on 1080p30-limited ones
     private int vdW, vdH, vdDpi;      // VirtualDisplay size = exact captured content size
     private long generation = 0;
     private boolean configSentForGen = false;
@@ -434,12 +435,11 @@ public final class VideoEncoder {
             w = real.x;
             h = real.y;
             // Newer Android versions return getRealSize() already rotated to the current
-            // orientation, older ones return natural (portrait) size. Normalize so the capture
-            // always matches the physical orientation.
+            // orientation, older ones return natural size. On phones natural size is portrait, so
+            // only ROTATION_90/270 need a swap; TVs/tablets with a landscape panel are already
+            // landscape at ROTATION_0 and must not be forced to portrait.
             boolean wantLandscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
             if (wantLandscape && w < h) {
-                int t = w; w = h; h = t;
-            } else if (!wantLandscape && w > h) {
                 int t = w; w = h; h = t;
             }
         }
@@ -453,8 +453,8 @@ public final class VideoEncoder {
         int maxW = box[0];
         int maxH = box[1];
         float scale = Math.min(1f, Math.min(maxW / (float) w, maxH / (float) h));
-        encW = align8(Math.round(w * scale));
-        encH = align8(Math.round(h * scale));
+        encW = align16(Math.round(w * scale));
+        encH = align16(Math.round(h * scale));
         int origDpi = ctx.getResources().getDisplayMetrics().densityDpi;
         encDpi = Math.max(120, Math.round(origDpi * scale));
         if (fixedVdMode) {
@@ -482,7 +482,7 @@ public final class VideoEncoder {
             encoder = createAndConfigureEncoder();
             // createInputSurface() is only valid in the Configured state (before start()).
             inputSurface = encoder.createInputSurface();
-            GlPacer p = new GlPacer(vdW, vdH, pacerListener);
+            GlPacer p = new GlPacer(vdW, vdH, encoderFps, pacerListener);
             if (!p.start()) throw new IOException("frame pacer init failed");
             if (!p.bindEncoder(inputSurface, encW, encH, cropX, cropY, cropW, cropH)) {
                 throw new IOException("frame pacer bind failed");
@@ -497,7 +497,7 @@ public final class VideoEncoder {
             virtualDisplay = projection.createVirtualDisplay("LeanMirror", vdW, vdH, vdDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, vdSurface, null, encHandler);
             if (listener != null) {
-                listener.onVideoStatus(encW + "x" + encH + " @ 60 fps");
+                listener.onVideoStatus(encW + "x" + encH + " @ " + encoderFps + " fps");
             }
         } catch (Throwable t) {
             releasePipeline();
@@ -582,7 +582,7 @@ public final class VideoEncoder {
                 newEncoder.start();
                 p.setDrawingEnabled(true);
             } else {
-                newPacer = new GlPacer(vdW, vdH, pacerListener);
+                newPacer = new GlPacer(vdW, vdH, encoderFps, pacerListener);
                 if (!newPacer.start()) throw new IOException("frame pacer init failed");
                 if (!newPacer.bindEncoder(newSurface, encW, encH, 0f, 0f, 1f, 1f)) {
                     throw new IOException("frame pacer bind failed");
@@ -600,7 +600,7 @@ public final class VideoEncoder {
             if (newPacer != null) pacer = newPacer;
             generation++;
             configSentForGen = false;
-            if (listener != null) listener.onVideoStatus(encW + "x" + encH + " @ 60 fps");
+            if (listener != null) listener.onVideoStatus(encW + "x" + encH + " @ " + encoderFps + " fps");
         } catch (Throwable t) {
             if (newPacer != null) {
                 try {
@@ -704,10 +704,10 @@ public final class VideoEncoder {
         configSentForGen = false;
     }
 
-    private static int align8(int v) {
-        int a = (v / 8) * 8;
+    private static int align16(int v) {
+        int a = (v / 16) * 16;
         if (a < 64) a = 64;
-        return a;
+        return a; // hardware H.264 encoders (e.g. Amlogic OMX) require 16-pixel alignment
     }
 
     private MediaCodec createEncoder() throws IOException {
@@ -743,8 +743,29 @@ public final class VideoEncoder {
         return MediaCodec.createEncoderByType(MIME);
     }
 
+    /** Picks the highest frame rate this encoder supports at the target size (60, else 30...). */
+    private int pickEncoderFps(MediaCodec codec) {
+        try {
+            MediaCodecInfo info = codec.getCodecInfo();
+            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(MIME);
+            MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
+            if (vc != null) {
+                int[] candidates = {60, 30, 25, 24, 20, 15};
+                for (int fps : candidates) {
+                    try {
+                        if (vc.areSizeAndRateSupported(encW, encH, fps)) return fps;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 60;
+    }
+
     private MediaCodec createAndConfigureEncoder() throws IOException {
         MediaCodec first = createEncoder();
+        encoderFps = pickEncoderFps(first);
         first.setCallback(codecCallback, encHandler);
         try {
             first.configure(buildFormat(first, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -756,6 +777,7 @@ public final class VideoEncoder {
             }
         }
         MediaCodec second = createEncoder();
+        encoderFps = pickEncoderFps(second);
         second.setCallback(codecCallback, encHandler);
         second.configure(buildFormat(second, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         return second;
@@ -766,7 +788,7 @@ public final class VideoEncoder {
         MediaFormat fmt = MediaFormat.createVideoFormat(MIME, encW, encH);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, encoderFps);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, isLowLatencyMode() ? 1 : 2); // longer GOP in movie mode = fewer huge I-frames
         boolean cbrSupported = false;
         boolean vbrSupported = false;
@@ -806,8 +828,8 @@ public final class VideoEncoder {
                 fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0); // no B-frames = no reorder latency
                 if (lowLatency) fmt.setInteger(MediaFormat.KEY_LATENCY, 0);
                 fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
-                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 60);
-                fmt.setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 60);
+                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, encoderFps);
+                fmt.setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, encoderFps);
             } catch (Throwable ignored) {
             }
         }
@@ -831,7 +853,7 @@ public final class VideoEncoder {
     private int pickLevel(MediaCodecInfo.CodecCapabilities caps, int profile) {
         // Required macroblocks per second and per frame for 60 fps at encW x encH.
         long mbsPerFrame = ((long) ((encW + 15) / 16)) * ((encH + 15) / 16);
-        long mbsPerSec = mbsPerFrame * 60L;
+        long mbsPerSec = mbsPerFrame * encoderFps;
         int required = 0;
         int[] levels = {
                 MediaCodecInfo.CodecProfileLevel.AVCLevel31,

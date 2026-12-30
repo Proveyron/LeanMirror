@@ -1,4 +1,4 @@
-# LeanMirror 3.3.0 — um APK universal para TV, PC e celular
+# LeanMirror 3.3.1 — um APK universal para TV, PC e celular
 
 **LeanMirror espelha a tela e o áudio de qualquer dispositivo Android para outro pela rede Wi-Fi local — 1080p60 de baixa latência, sem Miracast, sem dongle e sem precisar de internet para transmitir.** O mesmo APK roda em todos os aparelhos: cada um mantém um receptor sempre ligado em segundo plano, aparece na lista de dispositivos online e pode transmitir para qualquer outro (celular → TV, celular → celular, TV → celular, PC → TV etc.).
 
@@ -8,7 +8,7 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente em todos os dispositivos, conectados à mesma rede Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.3.0-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`). Para Windows, baixe **`LeanMirror-3.3.0-windows-x64.zip`** na mesma release (pasta autocontida com `LeanMirror.exe`; requer FFmpeg no `PATH`).
+1. Baixe **`LeanMirror-3.3.1-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`). Para Windows, baixe **`LeanMirror-3.3.0-windows-x64.zip`** na release `v3.3.0` (pasta autocontida com `LeanMirror.exe`; requer FFmpeg no `PATH`).
 2. Instale o **mesmo APK** em cada dispositivo que for participar (TV, celular, tablet ou PC Android) e abra o LeanMirror uma vez. O receptor fica ativo em segundo plano, inicia na inicialização do sistema e após atualizações — não é preciso deixar o app aberto para receber.
 3. Na página principal de qualquer aparelho, os dispositivos online aparecem como cartões com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele.
 4. Aceite o pedido de captura de tela + áudio do Android. O dispositivo que recebe abre a transmissão em tela cheia automaticamente.
@@ -121,7 +121,7 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 gradlew.bat assembleRelease
 ```
 
-O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.3.0-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
+O APK fica em `app\build\outputs\apk\release\app-release.apk`; copie para `dist\LeanMirror-3.3.1-universal.apk`. Nenhum daemon externo, configuração de keystore ou concessões especiais são necessários.
 
 ## Notas
 

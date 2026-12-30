@@ -13,6 +13,8 @@ import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
 import android.os.Build;
@@ -102,6 +104,25 @@ public final class AudioCapture {
         this.targetAddr = targetAddr;
         this.sessionId = sessionId;
         this.listener = listener;
+    }
+
+    /**
+     * Audio v2 needs Android 10+ (AudioPlaybackCapture, API 29) and an Opus encoder. Devices
+     * without both (e.g. Android 9 TV boxes) cast video only instead of failing the session.
+     */
+    static boolean isSupported() {
+        if (Build.VERSION.SDK_INT < 29) return false;
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo ci : list.getCodecInfos()) {
+                if (!ci.isEncoder()) continue;
+                for (String type : ci.getSupportedTypes()) {
+                    if ("audio/opus".equalsIgnoreCase(type)) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     public void start() {
