@@ -8,7 +8,7 @@ Tudo funciona com uma instalação normal: **sem ADB, sem root, sem opções de 
 
 **Requisitos:** Android 9 (API 28) ou mais recente em todos os dispositivos, conectados à mesma rede Wi-Fi/LAN. Testado em uma TV box H96 Max X3 (Android 9) e celulares Android (POCO/Galaxy S24 Ultra).
 
-1. Baixe **`LeanMirror-3.3.0-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`).
+1. Baixe **`LeanMirror-3.3.0-universal.apk`** do [latest release](https://github.com/Proveyron/LeanMirror/releases/latest) ou do [Android Hub](https://proveyron.vercel.app/) (também em `dist\`). Para Windows, baixe **`LeanMirror-3.3.0-windows-x64.zip`** na mesma release (pasta autocontida com `LeanMirror.exe`; requer FFmpeg no `PATH`).
 2. Instale o **mesmo APK** em cada dispositivo que for participar (TV, celular, tablet ou PC Android) e abra o LeanMirror uma vez. O receptor fica ativo em segundo plano, inicia na inicialização do sistema e após atualizações — não é preciso deixar o app aberto para receber.
 3. Na página principal de qualquer aparelho, os dispositivos online aparecem como cartões com **ícone, nome, IP e modelo**. Toque em um deles para transmitir a tela deste dispositivo para ele.
 4. Aceite o pedido de captura de tela + áudio do Android. O dispositivo que recebe abre a transmissão em tela cheia automaticamente.
@@ -113,6 +113,7 @@ LeanMirror verifica o repositório público `Proveyron/universal-eq-releases` ap
 | `tv/SenderHttpServer.java` | Serve o APK instalado em `/LeanMirror.apk` e a escala ao vivo em `/scale?m=N` na porta 8080 |
 | `res/drawable/ic_settings.xml`, `ic_close.xml` | Ícones vetoriais da engrenagem e do fechar |
 | `res/values*/strings.xml` | Textos em inglês + pt-BR |
+| `windows/` | Build Windows do LeanMirror (PySide6 + FFmpeg + PyAV + Opus/UDP/FEC): mesma página única, descoberta LAN, transmissão de tela+áudio do PC e recepção de TV/celular; ver `windows/README.md` |
 
 ## Construir
 
